@@ -597,7 +597,7 @@ void world_init(World *w) {
   w->doors[3].ngaps = 1;
 
   setup_door(&w->doors[4], 4, "Watchman's Room Door", 575.0f, 232.0f, true,
-             10.5f, FLOOR_1F, 5, 6, 18.0f, true, ITEM_NONE);
+             10.5f, FLOOR_1F, 5, 6, 9.0f, true, ITEM_NONE);
   w->doors[4].has_gap = true;
   w->doors[4].gaps[0] = (Gap){ true, 232.0f, 570.0f, 580.0f };
   w->doors[4].ngaps = 1;

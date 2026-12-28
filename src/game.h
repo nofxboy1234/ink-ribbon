@@ -11,6 +11,7 @@
 #define SAVE_SLOTS 8
 #define IR_KEY_COUNT 512
 #define TOAST_DURATION 2.2f
+#define MAP_GRID_SPACING 56.0f
 
 typedef struct Input {
   bool down[IR_KEY_COUNT];
@@ -98,6 +99,9 @@ typedef struct Game {
   bool cursor_on_player;
   bool pointer_warp_requested;
   float cursor_x, cursor_y;
+  float cursor_idle_t;
+  float cursor_alpha;
+  float grid_off_x, grid_off_y;
 
   /* Floor transition indicator */
   float floor_flash_t;

@@ -447,6 +447,7 @@ static void open_map(Game *g) {
   g->ui_fade = 0.0f;
   clear_transient(g);
   g->near_kind = NEAR_NONE;
+  g->cursor_idle_t = 0.0f;
 }
 
 static void open_items(Game *g) {
@@ -517,11 +518,15 @@ static void update_doors(Game *g, float dt) {
     }
     if (d->state == DOOR_UNKNOWN && d->reveal_radius > 0.0f &&
         d->floor == g->player_floor) {
-      float dx = g->px - d->x;
-      float dy = g->py - d->y;
-      if (dx * dx + dy * dy <= d->reveal_radius * d->reveal_radius) {
-        d->state = d->auto_unlock ? DOOR_UNLOCKED : DOOR_LOCKED;
-        d->anim = 1.0f;
+      bool in_adj_room = (g->current_room == d->room_a) ||
+                         (d->room_b >= 0 && g->current_room == d->room_b);
+      if (in_adj_room) {
+        float dx = g->px - d->x;
+        float dy = g->py - d->y;
+        if (dx * dx + dy * dy <= d->reveal_radius * d->reveal_radius) {
+          d->state = d->auto_unlock ? DOOR_UNLOCKED : DOOR_LOCKED;
+          d->anim = 1.0f;
+        }
       }
     }
     d->passable = (d->state == DOOR_UNLOCKED && d->has_gap);
@@ -628,7 +633,7 @@ static void compute_near(Game *g) {
       g->near_wx = wf->x;
       g->near_wy = wf->y;
       const FileDef *fd = file_def(wf->file_id);
-      snprintf(g->near_action, sizeof(g->near_action), "Read %s",
+      snprintf(g->near_action, sizeof(g->near_action), "Pick up %s",
                fd ? fd->title : "file");
     }
   }
@@ -696,6 +701,8 @@ static void teleport_player(Game *g, FloorId to, float x, float y) {
   g->py = y;
   g->cam_x += dx;
   g->cam_y += dy;
+  g->grid_off_x = fmodf(g->grid_off_x + dx, MAP_GRID_SPACING);
+  g->grid_off_y = fmodf(g->grid_off_y + dy, MAP_GRID_SPACING);
   if (to == FLOOR_B1) {
     g->b1_discovered = true;
   }
@@ -770,16 +777,27 @@ static void do_map_interact(Game *g) {
       return;
     }
     WorldFile *wf = &g->world.world_files[wi];
+    if (wf->collected) {
+      return;
+    }
     wf->collected = true;
     int fid = wf->file_id;
+    const char *title = "file";
     if (fid >= 0 && fid < MAX_WORLD_FILES) {
       if (!g->file_acquired[fid]) {
         g->file_unread[fid] = true;
       }
       g->file_acquired[fid] = true;
       g->files_sel = fid;
+      const FileDef *fd = file_def(fid);
+      if (fd) {
+        title = fd->title;
+      }
     }
-    open_files(g, fid);
+    g->near_kind = NEAR_NONE;
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Obtained %s.", title);
+    game_toast(g, buf);
     return;
   }
   if (g->near_kind == NEAR_FACILITY) {
@@ -887,6 +905,7 @@ static void reset_map_view(Game *g) {
   g->pan_x = 0.0f;
   g->pan_y = 0.0f;
   g->cursor_on_player = true;
+  g->cursor_idle_t = 0.0f;
   if (needs_reset) {
     g->pointer_warp_requested = true;
   }
@@ -895,7 +914,7 @@ static void reset_map_view(Game *g) {
 /* Map cursor + drag panning. The cursor is locked to Claire until the mouse
  * moves, then becomes a free screen-space reticle; dragging pans both the map
  * and the reticle by the same delta so the grabbed point stays under it. */
-static void update_map_pointer(Game *g, const Input *in) {
+static void update_map_pointer(Game *g, const Input *in, float dt) {
   if (g->screen != SCR_MAP) {
     return;
   }
@@ -909,7 +928,19 @@ static void update_map_pointer(Game *g, const Input *in) {
   }
   float mdx = in->mouse_dx;
   float mdy = in->mouse_dy;
-  if (fabsf(mdx) > 0.001f || fabsf(mdy) > 0.001f) {
+  bool mouse_moved = fabsf(mdx) > 0.001f || fabsf(mdy) > 0.001f;
+  if (mouse_moved || in->mouse_down[0]) {
+    g->cursor_idle_t = 0.0f;
+  } else {
+    g->cursor_idle_t += dt;
+  }
+  if (g->cursor_idle_t >= 2.0f) {
+    g->cursor_alpha -= dt / 0.25f;
+  } else {
+    g->cursor_alpha += dt / 0.10f;
+  }
+  g->cursor_alpha = ir_clampf(g->cursor_alpha, 0.0f, 1.0f);
+  if (mouse_moved) {
     if (g->cursor_on_player) {
       g->cursor_on_player = false;
     }
@@ -1096,11 +1127,20 @@ static void update_map(Game *g, const Input *in, float dt) {
   }
 
   if (g->b1_discovered) {
+    static const FloorId floors[] = { FLOOR_1F, FLOOR_B1 };
+    const int nfloors = 2;
+    int idx = 0;
+    for (int i = 0; i < nfloors; i++) {
+      if (floors[i] == g->view_floor) {
+        idx = i;
+        break;
+      }
+    }
     if (kp(in, SAPP_KEYCODE_LEFT_BRACKET) || kp(in, SAPP_KEYCODE_PAGE_UP)) {
-      g->view_floor = FLOOR_1F;
+      g->view_floor = floors[(idx + nfloors - 1) % nfloors];
     }
     if (kp(in, SAPP_KEYCODE_RIGHT_BRACKET) || kp(in, SAPP_KEYCODE_PAGE_DOWN)) {
-      g->view_floor = FLOOR_B1;
+      g->view_floor = floors[(idx + 1) % nfloors];
     }
   }
 
@@ -1607,6 +1647,8 @@ void game_init(Game *g) {
   g->cam_y = g->py;
   g->pan_x = 0.0f;
   g->pan_y = 0.0f;
+  g->grid_off_x = 0.0f;
+  g->grid_off_y = 0.0f;
   {
     float lw = 1920.0f, lh = 1080.0f;
     map_logical_size(&lw, &lh);
@@ -1614,6 +1656,8 @@ void game_init(Game *g) {
     g->pointer_warp_requested = true;
     g->cursor_x = lw * 0.5f;
     g->cursor_y = lh * 0.5f;
+    g->cursor_idle_t = 0.0f;
+    g->cursor_alpha = 1.0f;
   }
 
   for (int i = 0; i < INV_SLOTS; i++) {
@@ -1670,8 +1714,8 @@ void game_init(Game *g) {
   g->floor_flash_to = FLOOR_1F;
   g->request_quit = false;
 
-  update_doors(g, 0.0f);
   update_rooms(g, 0.0f);
+  update_doors(g, 0.0f);
   compute_near(g);
 }
 
@@ -1743,7 +1787,7 @@ void game_update(Game *g, const Input *in, float dt) {
   update_doors(g, 0.0f);
   update_rooms(g, dt);
   update_camera(g, dt);
-  update_map_pointer(g, in);
+  update_map_pointer(g, in, dt);
   compute_near(g);
 }
 

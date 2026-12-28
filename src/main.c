@@ -541,13 +541,21 @@ static void trace_write_snapshot(void) {
               (s_game.px - s_game.cam_x) * s_game.zoom;
   float psy = lh * 0.5f + s_game.pan_y +
               (s_game.py - s_game.cam_y) * s_game.zoom;
+  int files = 0;
+  for (int i = 0; i < MAX_WORLD_FILES; i++) {
+    if (s_game.file_acquired[i]) {
+      files++;
+    }
+  }
   fprintf(s_trace_file,
           "{\"t\":%.3f,\"x\":%.3f,\"y\":%.3f,\"floor\":\"%s\",\"room\":\"%s\","
           "\"facing\":%.3f,\"running\":%s,\"turning_in_place\":%s,"
           "\"was_moving\":%s,\"cam_x\":%.3f,\"cam_y\":%.3f,"
           "\"pan_x\":%.3f,\"pan_y\":%.3f,\"psx\":%.3f,\"psy\":%.3f,"
           "\"cursor_on_player\":%s,\"cursor_x\":%.3f,\"cursor_y\":%.3f,"
-          "\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d}\n",
+          "\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d,"
+          "\"view_floor\":\"%s\",\"cursor_alpha\":%.3f,\"files\":%d,"
+          "\"door4_state\":%d}\n",
           (double)s_game.time, (double)s_game.px, (double)s_game.py,
           s_game.player_floor == FLOOR_1F ? "1F" : "B1", room,
           (double)s_game.facing, s_game.run_latched ? "true" : "false",
@@ -559,7 +567,10 @@ static void trace_write_snapshot(void) {
           s_game.cursor_on_player ? "true" : "false",
           (double)s_game.cursor_x, (double)s_game.cursor_y,
           screen_name(s_game.screen), s_game.inv_count,
-          game_save_count(&s_game));
+          game_save_count(&s_game),
+          s_game.view_floor == FLOOR_1F ? "1F" : "B1",
+          (double)s_game.cursor_alpha, files,
+          (int)s_game.world.doors[4].state);
   fflush(s_trace_file);
 }
 

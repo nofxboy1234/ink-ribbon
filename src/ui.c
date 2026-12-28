@@ -875,37 +875,41 @@ static void room_colors(const Room *r, IrColor *center, IrColor *edge,
   *out_a = a;
 }
 
-static void draw_map_grid(const MapView *m) {
-  const float spacing = 56.0f;
+static void draw_map_grid(const Game *g, const MapView *m) {
+  const float spacing = MAP_GRID_SPACING;
   float wx0 = (0.0f - m->ox) / m->z;
   float wx1 = (m->lw - m->ox) / m->z;
   float wy0 = (0.0f - m->oy) / m->z;
   float wy1 = (m->lh - m->oy) / m->z;
-  int ix0 = (int)floorf(wx0 / spacing);
-  int ix1 = (int)ceilf(wx1 / spacing);
-  int iy0 = (int)floorf(wy0 / spacing);
-  int iy1 = (int)ceilf(wy1 / spacing);
+  int ix0 = (int)floorf((wx0 - g->grid_off_x) / spacing);
+  int ix1 = (int)ceilf((wx1 - g->grid_off_x) / spacing);
+  int iy0 = (int)floorf((wy0 - g->grid_off_y) / spacing);
+  int iy1 = (int)ceilf((wy1 - g->grid_off_y) / spacing);
   IrColor gc = HX(0x141618);
   IrColor pc = HX(0x2c3034);
   for (int ix = ix0; ix <= ix1; ix++) {
-    float sx = mv_sx(m, (float)ix * spacing);
+    float wx = (float)ix * spacing + g->grid_off_x;
+    float sx = mv_sx(m, wx);
     if (sx < -4.0f || sx > m->lw + 4.0f) continue;
     for (float yy = -2.0f; yy < m->lh + 2.0f; yy += 11.0f) {
       r_rect(sx, yy, 1.0f, 3.0f, gc);
     }
   }
   for (int iy = iy0; iy <= iy1; iy++) {
-    float sy = mv_sy(m, (float)iy * spacing);
+    float wy = (float)iy * spacing + g->grid_off_y;
+    float sy = mv_sy(m, wy);
     if (sy < -4.0f || sy > m->lh + 4.0f) continue;
     for (float xx = -2.0f; xx < m->lw + 2.0f; xx += 11.0f) {
       r_rect(xx, sy, 3.0f, 1.0f, gc);
     }
   }
   for (int ix = ix0; ix <= ix1; ix++) {
-    float sx = mv_sx(m, (float)ix * spacing);
+    float wx = (float)ix * spacing + g->grid_off_x;
+    float sx = mv_sx(m, wx);
     if (sx < -6.0f || sx > m->lw + 6.0f) continue;
     for (int iy = iy0; iy <= iy1; iy++) {
-      float sy = mv_sy(m, (float)iy * spacing);
+      float wy = (float)iy * spacing + g->grid_off_y;
+      float sy = mv_sy(m, wy);
       if (sy < -6.0f || sy > m->lh + 6.0f) continue;
       r_rect(sx - 4.5f, sy - 0.5f, 9.0f, 1.0f, pc);
       r_rect(sx - 0.5f, sy - 4.5f, 1.0f, 9.0f, pc);
@@ -1650,7 +1654,10 @@ static void draw_buff_badge(float x, float y) {
 }
 
 static void draw_re2r_popup(float cx, float cy, const char *label,
-                            const char *hint, float lw) {
+                            const char *hint, float lw, float alpha) {
+  if (alpha <= 0.005f) {
+    return;
+  }
   const FontId lf = F_REG_24;
   const float bh = 38.0f;
   float tw = r_text_width(lf, label);
@@ -1668,27 +1675,28 @@ static void draw_re2r_popup(float cx, float cy, const char *label,
   float sy = cy - CURSOR_RADIUS * 0.559f;
   float ex = on_right ? bx : (bx + bw);
   float ey = by + bh * 0.50f;
-  r_line(sx, sy, ex, ey, 1.8f, ir_hex(0xa5a5a5, 0.72f));
+  r_line(sx, sy, ex, ey, 1.8f, ir_hex(0xa5a5a5, 0.72f * alpha));
   /* Sharp RE2R label bar. */
-  r_rect(bx, by, bw, bh, ir_rgb(0.039f, 0.031f, 0.031f, 0.74f));
-  r_rect_outline(bx, by, bw, bh, 1.4f, ir_hex(0x969696, 0.65f));
+  r_rect(bx, by, bw, bh, ir_rgb(0.039f, 0.031f, 0.031f, 0.74f * alpha));
+  r_rect_outline(bx, by, bw, bh, 1.4f, ir_hex(0x969696, 0.65f * alpha));
   r_text(lf, bx + 10.0f, by + (bh - r_font_line_height(lf)) * 0.5f,
-         ir_hex(0xe8e8e6, 0.96f), label);
+         ir_hex(0xe8e8e6, 0.96f * alpha), label);
   if (hint && hint[0]) {
     const FontId hf = F_REG_22;
     r_text_align(hf, bx + bw - 10.0f,
                  by + (bh - r_font_line_height(hf)) * 0.5f,
-                 ir_hex(0xb8b8b6, 0.82f), IR_ALIGN_RIGHT, hint);
+                 ir_hex(0xb8b8b6, 0.82f * alpha), IR_ALIGN_RIGHT, hint);
   }
 }
 
 static void draw_callout(const Game *g, const MapView *m) {
   float tx = mv_sx(m, g->near_wx);
   float ty = mv_sy(m, g->near_wy);
-  float ox = g->cursor_on_player ? g->cursor_x : tx;
-  float oy = g->cursor_on_player ? g->cursor_y : ty;
-  draw_re2r_popup(ox, oy, g->near_action, "[F]", m->lw);
-  if (!g->cursor_on_player) {
+  bool attach_cursor = g->cursor_on_player && g->cursor_alpha > 0.05f;
+  float ox = attach_cursor ? g->cursor_x : tx;
+  float oy = attach_cursor ? g->cursor_y : ty;
+  draw_re2r_popup(ox, oy, g->near_action, "[F]", m->lw, 1.0f);
+  if (!attach_cursor) {
     r_ring(ox, oy, CURSOR_RADIUS, 2.0f, ir_hex(0xa5a5a5, 0.72f));
   }
 }
@@ -1780,6 +1788,9 @@ static void draw_taper_quad(float cx, float cy, float dx, float dy,
 }
 
 static void draw_cursor_reticle(const Game *g, float lw, float lh) {
+  if (g->cursor_alpha <= 0.005f) {
+    return;
+  }
   float cx = ir_clampf(g->cursor_x, 0.0f, lw);
   float cy = ir_clampf(g->cursor_y, 0.0f, lh);
   const float d0 = CURSOR_RADIUS + 0.5f;
@@ -1793,15 +1804,16 @@ static void draw_cursor_reticle(const Game *g, float lw, float lh) {
       float t1 = (float)(k + 1) / 16.0f;
       float w0 = 0.45f + 2.15f * powf(1.0f - t0, 1.35f);
       float w1 = 0.45f + 2.15f * powf(1.0f - t1, 1.35f);
-      float a0 = 0.62f * powf(1.0f - t0, 1.85f);
-      float a1 = 0.62f * powf(1.0f - t1, 1.85f);
+      float a0 = 0.62f * powf(1.0f - t0, 1.85f) * g->cursor_alpha;
+      float a1 = 0.62f * powf(1.0f - t1, 1.85f) * g->cursor_alpha;
       float seg0 = d0 + (d1 - d0) * t0;
       float seg1 = d0 + (d1 - d0) * t1;
       draw_taper_quad(cx, cy, dx, dy, seg0, seg1, w0 * 0.5f, w1 * 0.5f,
                       ir_hex(0xb0b0b0, a0), ir_hex(0xb0b0b0, a1));
     }
   }
-  r_ring(cx, cy, CURSOR_RADIUS, 2.0f, ir_hex(0xa5a5a5, 0.72f));
+  r_ring(cx, cy, CURSOR_RADIUS, 2.0f,
+         ir_hex(0xa5a5a5, 0.72f * g->cursor_alpha));
 }
 
 static const char *door_hover_label(const Door *d) {
@@ -1812,7 +1824,8 @@ static const char *door_hover_label(const Door *d) {
 }
 
 static void draw_hover_tooltip(const Game *g, const MapView *m) {
-  if (g->screen != SCR_MAP || g->cursor_on_player) {
+  if (g->screen != SCR_MAP || g->cursor_on_player ||
+      g->cursor_alpha <= 0.005f) {
     return;
   }
   const World *w = &g->world;
@@ -1872,7 +1885,8 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   if (!label) {
     return;
   }
-  draw_re2r_popup(g->cursor_x, g->cursor_y, label, NULL, m->lw);
+  draw_re2r_popup(g->cursor_x, g->cursor_y, label, NULL, m->lw,
+                  g->cursor_alpha);
 }
 
 static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
@@ -1885,7 +1899,7 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   const World *w = &g->world;
   FloorId vf = g->view_floor;
 
-  draw_map_grid(&m);
+  draw_map_grid(g, &m);
 
   /* Pass A: room fills, bevels */
   for (int i = 0; i < ROOM_COUNT; i++) {
