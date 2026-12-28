@@ -803,7 +803,7 @@ static void draw_fps(float lw, float fps) {
   if (n < 0) n = 0;
   if (n > 999) n = 999;
   snprintf(buf, sizeof(buf), "%d FPS", n);
-  r_text_align(F_REG_18, lw - 28.0f, 22.0f, ir_hex(0xc8c8c8, 0.75f),
+  r_text_align(F_REG_18, lw - 28.0f, 22.0f, ir_hex(0x32dc64, 0.90f),
                IR_ALIGN_RIGHT, buf);
 }
 

@@ -13,6 +13,8 @@
 #define RUN_SPEED 46.0f
 #define RUN_TURN_RATE 7.2f
 #define WALK_TURN_RATE 9.2f
+#define IN_PLACE_TURN_RATE 10.5f
+#define IN_PLACE_ALIGN 0.18f
 #define DEFAULT_ZOOM 3.6f
 #define MIN_ZOOM 1.4f
 #define MAX_ZOOM 6.0f
@@ -882,18 +884,18 @@ static void update_map_pointer(Game *g, const Input *in) {
   float mdy = in->mouse_dy;
   if (fabsf(mdx) > 0.001f || fabsf(mdy) > 0.001f) {
     if (g->cursor_on_player) {
-      /* Start relative motion from Claire's current screen position instead of
-       * jumping to where the hidden OS pointer happened to be. */
-      g->cursor_x = psx;
-      g->cursor_y = psy;
       g->cursor_on_player = false;
     }
-    g->cursor_x = ir_clampf(g->cursor_x + mdx, 0.0f, lw);
-    g->cursor_y = ir_clampf(g->cursor_y + mdy, 0.0f, lh);
     if (in->mouse_down[0] || in->mouse_down[1] || in->mouse_down[2]) {
       g->pan_x = ir_clampf(g->pan_x + mdx, -PAN_LIMIT_X, PAN_LIMIT_X);
       g->pan_y = ir_clampf(g->pan_y + mdy, -PAN_LIMIT_Y, PAN_LIMIT_Y);
     }
+  }
+  if (!g->cursor_on_player) {
+    /* Track the absolute OS pointer 1:1 so the reticle can never drift or
+     * get stranded when the physical pointer reaches a window/screen edge. */
+    g->cursor_x = ir_clampf(in->mouse_x, 0.0f, lw);
+    g->cursor_y = ir_clampf(in->mouse_y, 0.0f, lh);
   }
 }
 
@@ -970,60 +972,85 @@ static void update_map(Game *g, const Input *in, float dt) {
     float len = sqrtf(ix * ix + iy * iy);
     ix /= len;
     iy /= len;
-    float speed = g->run_latched ? RUN_SPEED : WALK_SPEED;
-    /* Weighted turning circle: face the requested heading at a bounded angular
-     * rate with an ease-out settle, then travel along the current heading. */
+    /* Stationary direction changes pivot in place before translating; once
+     * already moving, steering follows the weighted turning circle below. */
     float target = atan2f(iy, ix);
     float diff = target - g->facing;
     while (diff > (float)M_PI) diff -= 2.0f * (float)M_PI;
     while (diff < -(float)M_PI) diff += 2.0f * (float)M_PI;
-    float turn_rate = g->run_latched ? RUN_TURN_RATE : WALK_TURN_RATE;
-    float max_turn = turn_rate * dt;
-    float turn_step = diff * (1.0f - expf(-turn_rate * dt));
-    if (turn_step > max_turn) turn_step = max_turn;
-    if (turn_step < -max_turn) turn_step = -max_turn;
-    g->facing += turn_step;
-    while (g->facing > (float)M_PI) g->facing -= 2.0f * (float)M_PI;
-    while (g->facing < -(float)M_PI) g->facing += 2.0f * (float)M_PI;
-    float turn_scale = 0.55f + 0.45f * fmaxf(0.0f, cosf(diff));
-    float move_x = cosf(g->facing);
-    float move_y = sinf(g->facing);
-    float move_speed = speed * turn_scale;
-    WallSeg walls[MAX_FLOOR_WALLS];
-    int nwalls = world_build_collision(&g->world, g->player_floor,
-                                       g->world.doors, walls, MAX_FLOOR_WALLS);
-    float total_x = move_x * move_speed * dt;
-    float total_y = move_y * move_speed * dt;
-    /* Sub-step so a frame displacement never exceeds 1.0 unit. This keeps
-     * thin-wall collision and staircase thresholds solid on frame spikes. */
-    float max_axis = fmaxf(fabsf(total_x), fabsf(total_y));
-    int steps = (int)ceilf(max_axis / 1.0f);
-    if (steps < 1) steps = 1;
-    if (steps > 16) steps = 16;
-    float sub_x = total_x / (float)steps;
-    float sub_y = total_y / (float)steps;
-    float sub_dt = dt / (float)steps;
-    FloorId floor_before = g->player_floor;
-    for (int s = 0; s < steps; s++) {
-      float prev_x = g->px;
-      float moved_x = 0.0f, moved_y = 0.0f;
-      world_move_circle(&g->world, g->player_floor, &g->px, &g->py,
-                        sub_x, sub_y, PLAYER_RADIUS, walls, nwalls,
-                        &moved_x, &moved_y);
-      bool blocked_x = fabsf(sub_x) > 0.01f &&
-                       fabsf(moved_x) < fabsf(sub_x) * 0.35f;
-      bool blocked_y = fabsf(sub_y) > 0.01f &&
-                       fabsf(moved_y) < fabsf(sub_y) * 0.35f;
-      doorway_corner_assist(g, walls, nwalls, move_x, move_y, blocked_x, blocked_y,
-                            sub_dt);
-      check_stairs(g, prev_x, g->px, move_x);
-      if (g->player_floor != floor_before) {
-        break;
+    if (!g->was_moving && fabsf(diff) > IN_PLACE_ALIGN) {
+      g->turning_in_place = true;
+    }
+    if (g->turning_in_place) {
+      float max_turn = IN_PLACE_TURN_RATE * dt;
+      float turn_step = diff * (1.0f - expf(-IN_PLACE_TURN_RATE * dt));
+      if (turn_step > max_turn) turn_step = max_turn;
+      if (turn_step < -max_turn) turn_step = -max_turn;
+      g->facing += turn_step;
+      while (g->facing > (float)M_PI) g->facing -= 2.0f * (float)M_PI;
+      while (g->facing < -(float)M_PI) g->facing += 2.0f * (float)M_PI;
+      float rem = target - g->facing;
+      while (rem > (float)M_PI) rem -= 2.0f * (float)M_PI;
+      while (rem < -(float)M_PI) rem += 2.0f * (float)M_PI;
+      if (fabsf(rem) <= IN_PLACE_ALIGN) {
+        g->facing = target;
+        g->turning_in_place = false;
       }
+    } else {
+      float speed = g->run_latched ? RUN_SPEED : WALK_SPEED;
+      /* Weighted turning circle: face the requested heading at a bounded
+       * angular rate with an ease-out settle, then move along the heading. */
+      float turn_rate = g->run_latched ? RUN_TURN_RATE : WALK_TURN_RATE;
+      float max_turn = turn_rate * dt;
+      float turn_step = diff * (1.0f - expf(-turn_rate * dt));
+      if (turn_step > max_turn) turn_step = max_turn;
+      if (turn_step < -max_turn) turn_step = -max_turn;
+      g->facing += turn_step;
+      while (g->facing > (float)M_PI) g->facing -= 2.0f * (float)M_PI;
+      while (g->facing < -(float)M_PI) g->facing += 2.0f * (float)M_PI;
+      float turn_scale = 0.55f + 0.45f * fmaxf(0.0f, cosf(diff));
+      float move_x = cosf(g->facing);
+      float move_y = sinf(g->facing);
+      float move_speed = speed * turn_scale;
+      WallSeg walls[MAX_FLOOR_WALLS];
+      int nwalls = world_build_collision(&g->world, g->player_floor,
+                                         g->world.doors, walls, MAX_FLOOR_WALLS);
+      float total_x = move_x * move_speed * dt;
+      float total_y = move_y * move_speed * dt;
+      /* Sub-step so a frame displacement never exceeds 1.0 unit. This keeps
+       * thin-wall collision and staircase thresholds solid on frame spikes. */
+      float max_axis = fmaxf(fabsf(total_x), fabsf(total_y));
+      int steps = (int)ceilf(max_axis / 1.0f);
+      if (steps < 1) steps = 1;
+      if (steps > 16) steps = 16;
+      float sub_x = total_x / (float)steps;
+      float sub_y = total_y / (float)steps;
+      float sub_dt = dt / (float)steps;
+      FloorId floor_before = g->player_floor;
+      for (int s = 0; s < steps; s++) {
+        float prev_x = g->px;
+        float moved_x = 0.0f, moved_y = 0.0f;
+        world_move_circle(&g->world, g->player_floor, &g->px, &g->py,
+                          sub_x, sub_y, PLAYER_RADIUS, walls, nwalls,
+                          &moved_x, &moved_y);
+        bool blocked_x = fabsf(sub_x) > 0.01f &&
+                         fabsf(moved_x) < fabsf(sub_x) * 0.35f;
+        bool blocked_y = fabsf(sub_y) > 0.01f &&
+                         fabsf(moved_y) < fabsf(sub_y) * 0.35f;
+        doorway_corner_assist(g, walls, nwalls, move_x, move_y, blocked_x,
+                              blocked_y, sub_dt);
+        check_stairs(g, prev_x, g->px, move_x);
+        if (g->player_floor != floor_before) {
+          break;
+        }
+      }
+      g->was_moving = true;
     }
   } else {
-    /* Stopping always disarms the run latch: next movement starts walking. */
+    /* Stopping disarms the run latch and clears movement/turning state. */
     g->run_latched = false;
+    g->was_moving = false;
+    g->turning_in_place = false;
   }
 
   if (kd(in, SAPP_KEYCODE_Z)) {
@@ -1043,6 +1070,7 @@ static void update_map(Game *g, const Input *in, float dt) {
     g->pan_x = 0.0f;
     g->pan_y = 0.0f;
     g->cursor_on_player = true;
+    g->pointer_warp_requested = true;
   }
 
   if (g->b1_discovered) {
@@ -1548,6 +1576,8 @@ void game_init(Game *g) {
   g->view_floor = FLOOR_1F;
   g->b1_discovered = false;
   g->run_latched = false;
+  g->was_moving = false;
+  g->turning_in_place = false;
   g->current_room = 0;
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;
@@ -1559,6 +1589,7 @@ void game_init(Game *g) {
     float lw = 1920.0f, lh = 1080.0f;
     map_logical_size(&lw, &lh);
     g->cursor_on_player = true;
+    g->pointer_warp_requested = true;
     g->cursor_x = lw * 0.5f;
     g->cursor_y = lh * 0.5f;
   }
@@ -1684,6 +1715,8 @@ void game_update(Game *g, const Input *in, float dt) {
 
   if (g->screen != SCR_MAP) {
     g->run_latched = false;
+    g->was_moving = false;
+    g->turning_in_place = false;
   }
   update_doors(g, 0.0f);
   update_rooms(g, dt);

@@ -52,7 +52,7 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 
 | Input | Action |
 | --- | --- |
-| `WASD` / Arrow keys | Move Claire (8-directional, wall sliding, weighted smooth turning) |
+| `WASD` / Arrow keys | Move Claire (8-directional, wall sliding, weighted smooth turning; pivots in place when changing direction from a standstill) |
 | `Shift` | Run latch: while moving, tap or hold either Shift to run (`46 u/s`); stays running after release until movement stops (walk is `22 u/s`) |
 | `F` / `Enter` / `Space` | Interact / confirm |
 | `Tab` / `I` | Toggle Items UI (Tab also closes Files/Items to map) |
@@ -73,12 +73,13 @@ position, floor, room, facing, camera/pan/cursor state, screen, inventory
 count, and save count.
 
 On the map the OS pointer is hidden and the RE2R crosshair + circle reticle
-acts as the cursor: it starts locked to Claire, follows relative mouse motion
-once you move the mouse, and dragging any mouse button pans the map together
-with the reticle. Hovering the free reticle within 18 px of a revealed item,
-door, Item Box, or Typewriter shows a compact hover label. Stair transitions
-shift the camera by the same displacement as Claire so her screen position
-never jumps between floors.
+acts as the cursor: it starts locked to Claire (the OS pointer is warped to her
+screen position on startup and on `R`), then tracks the absolute OS pointer 1:1
+once you move the mouse. Dragging any mouse button pans the map together with
+the reticle. Hovering the free reticle within 18 px of a revealed item, door,
+Item Box, or Typewriter shows a compact hover label. Stair transitions shift
+the camera by the same displacement as Claire so her screen position never
+jumps between floors.
 
 ## Input script format
 

@@ -11,6 +11,16 @@
 
 #include <GL/gl.h>
 
+/* Minimal X11 declarations: including Xlib.h would collide with our Screen
+ * enum. Display/Window are opaque handles returned by the sokol helpers. */
+typedef struct _XDisplay Display;
+typedef unsigned long XID;
+typedef XID Window;
+extern int XWarpPointer(Display *display, Window src_w, Window dest_w,
+                        int src_x, int src_y, unsigned int src_width,
+                        unsigned int src_height, int dest_x, int dest_y);
+extern int XFlush(Display *display);
+
 #include "sokol_app.h"
 #include "sokol_gfx.h"
 #include "sokol_glue.h"
@@ -45,12 +55,15 @@ static bool s_script_persist[IR_KEY_COUNT];
 static bool s_real_mouse[3];
 static float s_raw_mouse_x = 0.0f;
 static float s_raw_mouse_y = 0.0f;
-static float s_raw_mouse_dx = 0.0f;
-static float s_raw_mouse_dy = 0.0f;
+static float s_prev_mouse_x = 0.0f;
+static float s_prev_mouse_y = 0.0f;
+static bool s_mouse_pos_valid = false;
+static bool s_warp_guard = false;
+static float s_warp_target_x = 0.0f;
+static float s_warp_target_y = 0.0f;
 static float s_wheel_accum = 0.0f;
-static float s_inject_mouse_dx = 0.0f;
-static float s_inject_mouse_dy = 0.0f;
-static bool s_inject_mouse_drag = false;
+static bool s_script_mouse_drag = false;
+static bool s_script_mode = false;
 static bool s_window_focused = true;
 static bool s_mouse_visible = true;
 
@@ -401,15 +414,39 @@ static void script_step(void) {
         s_cmd_idx++;
         return;
       case CMD_MOUSE_MOVE:
-      case CMD_MOUSE_DRAG:
-        s_inject_mouse_dx += c->mouse_dx;
-        s_inject_mouse_dy += c->mouse_dy;
+      case CMD_MOUSE_DRAG: {
+        int sw = sapp_width();
+        int sh = sapp_height();
+        float lh = 1080.0f;
+        float lw = (sh > 0) ? (float)sw * 1080.0f / (float)sh : 1920.0f;
+        float scale = (sh > 0) ? (float)sh / 1080.0f : 1.0f;
+        float base_x = s_game.cursor_x;
+        float base_y = s_game.cursor_y;
+        if (base_x < 0.0f) base_x = 0.0f;
+        if (base_x > lw) base_x = lw;
+        if (base_y < 0.0f) base_y = 0.0f;
+        if (base_y > lh) base_y = lh;
+        float tx = base_x + c->mouse_dx;
+        float ty = base_y + c->mouse_dy;
+        if (tx < 0.0f) tx = 0.0f;
+        if (tx > lw) tx = lw;
+        if (ty < 0.0f) ty = 0.0f;
+        if (ty > lh) ty = lh;
+        /* Drive the absolute pointer state from the current reticle position
+         * plus the scripted delta so mouse_move/mouse_drag stay 1:1. */
+        s_prev_mouse_x = base_x * scale;
+        s_prev_mouse_y = base_y * scale;
+        s_raw_mouse_x = tx * scale;
+        s_raw_mouse_y = ty * scale;
+        s_mouse_pos_valid = true;
+        s_warp_guard = false;
         if (c->type == CMD_MOUSE_DRAG) {
-          s_inject_mouse_drag = true;
+          s_script_mouse_drag = true;
         }
         s_script_next_time = s_sim_time + 0.05;
         s_cmd_idx++;
         return;
+      }
       case CMD_QUIT:
         s_script_quit = true;
         s_script_next_time = s_sim_time + 0.05;
@@ -455,22 +492,18 @@ static void build_input(Input *in) {
   s_wheel_accum = 0.0f;
   in->mouse_x = s_raw_mouse_x / scale;
   in->mouse_y = s_raw_mouse_y / scale;
-  in->mouse_dx = s_raw_mouse_dx / scale;
-  in->mouse_dy = s_raw_mouse_dy / scale;
-  in->mouse_x += s_inject_mouse_dx;
-  in->mouse_y += s_inject_mouse_dy;
-  in->mouse_dx += s_inject_mouse_dx;
-  in->mouse_dy += s_inject_mouse_dy;
-  s_inject_mouse_dx = 0.0f;
-  s_inject_mouse_dy = 0.0f;
-  s_raw_mouse_dx = 0.0f;
-  s_raw_mouse_dy = 0.0f;
+  if (s_mouse_pos_valid) {
+    in->mouse_dx = (s_raw_mouse_x - s_prev_mouse_x) / scale;
+    in->mouse_dy = (s_raw_mouse_y - s_prev_mouse_y) / scale;
+  }
+  s_prev_mouse_x = s_raw_mouse_x;
+  s_prev_mouse_y = s_raw_mouse_y;
   for (int b = 0; b < 3; b++) {
     in->mouse_down[b] = s_real_mouse[b];
   }
-  if (s_inject_mouse_drag) {
+  if (s_script_mouse_drag) {
     in->mouse_down[0] = true;
-    s_inject_mouse_drag = false;
+    s_script_mouse_drag = false;
   }
 }
 
@@ -510,13 +543,16 @@ static void trace_write_snapshot(void) {
               (s_game.py - s_game.cam_y) * s_game.zoom;
   fprintf(s_trace_file,
           "{\"t\":%.3f,\"x\":%.3f,\"y\":%.3f,\"floor\":\"%s\",\"room\":\"%s\","
-          "\"facing\":%.3f,\"running\":%s,\"cam_x\":%.3f,\"cam_y\":%.3f,"
+          "\"facing\":%.3f,\"running\":%s,\"turning_in_place\":%s,"
+          "\"was_moving\":%s,\"cam_x\":%.3f,\"cam_y\":%.3f,"
           "\"pan_x\":%.3f,\"pan_y\":%.3f,\"psx\":%.3f,\"psy\":%.3f,"
           "\"cursor_on_player\":%s,\"cursor_x\":%.3f,\"cursor_y\":%.3f,"
           "\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d}\n",
           (double)s_game.time, (double)s_game.px, (double)s_game.py,
           s_game.player_floor == FLOOR_1F ? "1F" : "B1", room,
           (double)s_game.facing, s_game.run_latched ? "true" : "false",
+          s_game.turning_in_place ? "true" : "false",
+          s_game.was_moving ? "true" : "false",
           (double)s_game.cam_x, (double)s_game.cam_y,
           (double)s_game.pan_x, (double)s_game.pan_y,
           (double)psx, (double)psy,
@@ -552,6 +588,46 @@ static void capture_screenshot(const char *path) {
   free(rgb);
 }
 
+/* Warp the real OS pointer onto Claire's screen pixel (startup / R reset) so
+ * the absolute reticle always has physical room to move across the map. */
+static void warp_os_pointer_to(float logical_x, float logical_y) {
+  if (s_script_mode) {
+    return;
+  }
+  const void *dpy_v = sapp_x11_get_display();
+  const void *win_v = sapp_x11_get_window();
+  int fbw = sapp_width();
+  int fbh = sapp_height();
+  if (!dpy_v || !win_v || fbw <= 0 || fbh <= 0) {
+    return;
+  }
+  float scale = (float)fbh / 1080.0f;
+  float lw = (float)fbw / scale;
+  float lh = 1080.0f;
+  if (logical_x < 0.0f) logical_x = 0.0f;
+  if (logical_x > lw) logical_x = lw;
+  if (logical_y < 0.0f) logical_y = 0.0f;
+  if (logical_y > lh) logical_y = lh;
+  int wx = (int)(logical_x * scale + 0.5f);
+  int wy = (int)(logical_y * scale + 0.5f);
+  if (wx < 0) wx = 0;
+  if (wx >= fbw) wx = fbw - 1;
+  if (wy < 0) wy = 0;
+  if (wy >= fbh) wy = fbh - 1;
+  Display *dpy = (Display *)dpy_v;
+  Window win = (Window)(uintptr_t)win_v;
+  XWarpPointer(dpy, 0, win, 0, 0, 0, 0, wx, wy);
+  XFlush(dpy);
+  s_raw_mouse_x = (float)wx;
+  s_raw_mouse_y = (float)wy;
+  s_prev_mouse_x = s_raw_mouse_x;
+  s_prev_mouse_y = s_raw_mouse_y;
+  s_warp_target_x = s_raw_mouse_x;
+  s_warp_target_y = s_raw_mouse_y;
+  s_warp_guard = true;
+  s_mouse_pos_valid = true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Sokol callbacks                                                     */
 /* ------------------------------------------------------------------ */
@@ -574,9 +650,16 @@ static void app_init(void) {
   memset(s_script_press, 0, sizeof(s_script_press));
   memset(s_script_persist, 0, sizeof(s_script_persist));
   memset(s_real_mouse, 0, sizeof(s_real_mouse));
-  s_inject_mouse_dx = 0.0f;
-  s_inject_mouse_dy = 0.0f;
-  s_inject_mouse_drag = false;
+  s_raw_mouse_x = 0.0f;
+  s_raw_mouse_y = 0.0f;
+  s_prev_mouse_x = 0.0f;
+  s_prev_mouse_y = 0.0f;
+  s_mouse_pos_valid = false;
+  s_warp_guard = false;
+  s_warp_target_x = 0.0f;
+  s_warp_target_y = 0.0f;
+  s_script_mouse_drag = false;
+  s_script_mode = (s_script_path[0] != '\0');
   s_window_focused = true;
   s_mouse_visible = true;
   s_hold_count = 0;
@@ -627,6 +710,13 @@ static void app_frame(void) {
   if (want_mouse_visible != s_mouse_visible) {
     s_mouse_visible = want_mouse_visible;
     sapp_show_mouse(s_mouse_visible);
+  }
+
+  if (s_game.pointer_warp_requested) {
+    s_game.pointer_warp_requested = false;
+    if (!s_script_mode && s_game.screen == SCR_MAP) {
+      warp_os_pointer_to(s_game.cursor_x, s_game.cursor_y);
+    }
   }
 
   r_begin_frame(sapp_width(), sapp_height(), s_game.time, 1080.0f);
@@ -692,19 +782,56 @@ static void app_event(const sapp_event *ev) {
       }
       break;
     case SAPP_EVENTTYPE_MOUSE_MOVE:
+      if (s_warp_guard &&
+          fabsf(ev->mouse_x - s_warp_target_x) <= 1.0f &&
+          fabsf(ev->mouse_y - s_warp_target_y) <= 1.0f) {
+        /* Synthetic motion from our own pointer warp: sync absolute/previous
+         * with zero delta so cursor_on_player stays armed. */
+        s_raw_mouse_x = ev->mouse_x;
+        s_raw_mouse_y = ev->mouse_y;
+        s_prev_mouse_x = s_raw_mouse_x;
+        s_prev_mouse_y = s_raw_mouse_y;
+        s_mouse_pos_valid = true;
+        s_warp_guard = false;
+        break;
+      }
+      s_warp_guard = false;
+      if (!s_mouse_pos_valid) {
+        /* First valid position syncs without emitting motion. */
+        s_mouse_pos_valid = true;
+        s_raw_mouse_x = ev->mouse_x;
+        s_raw_mouse_y = ev->mouse_y;
+        s_prev_mouse_x = s_raw_mouse_x;
+        s_prev_mouse_y = s_raw_mouse_y;
+      } else {
+        s_raw_mouse_x = ev->mouse_x;
+        s_raw_mouse_y = ev->mouse_y;
+      }
+      break;
+    case SAPP_EVENTTYPE_MOUSE_ENTER:
       s_raw_mouse_x = ev->mouse_x;
       s_raw_mouse_y = ev->mouse_y;
-      s_raw_mouse_dx += ev->mouse_dx;
-      s_raw_mouse_dy += ev->mouse_dy;
+      s_prev_mouse_x = s_raw_mouse_x;
+      s_prev_mouse_y = s_raw_mouse_y;
+      s_mouse_pos_valid = true;
+      s_warp_guard = false;
       break;
     case SAPP_EVENTTYPE_MOUSE_SCROLL:
       s_wheel_accum += ev->scroll_y;
       break;
     case SAPP_EVENTTYPE_FOCUSED:
       s_window_focused = true;
+      s_raw_mouse_x = ev->mouse_x;
+      s_raw_mouse_y = ev->mouse_y;
+      s_prev_mouse_x = s_raw_mouse_x;
+      s_prev_mouse_y = s_raw_mouse_y;
+      s_mouse_pos_valid = true;
+      s_warp_guard = false;
       break;
     case SAPP_EVENTTYPE_UNFOCUSED:
       s_window_focused = false;
+      s_mouse_pos_valid = false;
+      s_warp_guard = false;
       memset(s_real_down, 0, sizeof(s_real_down));
       memset(s_real_mouse, 0, sizeof(s_real_mouse));
       break;

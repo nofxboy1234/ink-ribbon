@@ -89,11 +89,14 @@ typedef struct Game {
   FloorId view_floor;
   bool b1_discovered;
   bool run_latched;
+  bool was_moving;
+  bool turning_in_place;
   int current_room;
   float zoom, zoom_target;
   float cam_x, cam_y;
   float pan_x, pan_y;
   bool cursor_on_player;
+  bool pointer_warp_requested;
   float cursor_x, cursor_y;
 
   /* Floor transition indicator */
