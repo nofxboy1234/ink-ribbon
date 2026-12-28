@@ -88,6 +88,7 @@ typedef struct Game {
   FloorId player_floor;
   FloorId view_floor;
   bool b1_discovered;
+  bool run_latched;
   int current_room;
   float zoom, zoom_target;
   float cam_x, cam_y;

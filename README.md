@@ -53,7 +53,7 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 | Input | Action |
 | --- | --- |
 | `WASD` / Arrow keys | Move Claire (8-directional, wall sliding) |
-| `Shift` | Run (`23 u/s`; walk is `11 u/s`) |
+| `Shift` | Run latch: while moving, tap or hold either Shift to run (`46 u/s`); stays running after release until movement stops (walk is `22 u/s`) |
 | `F` / `Enter` / `Space` | Interact / confirm |
 | `Tab` / `I` | Toggle Items UI (Tab also closes Files/Items to map) |
 | `Q` / `E` | Cycle tabs `Map <-> Items <-> Files` |
@@ -66,6 +66,10 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 | Mouse / arrows | Menu navigation |
 
 Walking with movement keys always snaps the view back to Claire's floor.
+Leaving the map screen (Items, Files, Item Box, Pickup, Use-Item, Save, Pause)
+or stopping movement resets the run latch, so the next movement starts at walk
+speed. The `--trace` JSONL snapshots include `"running":true/false` alongside
+position, floor, room, facing, screen, inventory count, and save count.
 
 ## Input script format
 
@@ -86,6 +90,10 @@ Supported key names: `w a s d`, `up down left right`, `shift`, `enter`,
 `space`, `esc`, `tab`, `backspace`, `pageup`, `pagedown`, `[`, `]`, letters,
 digits. Combine keys with `+` (e.g. `hold shift+d 1.5`). `screenshot` writes
 the exact rendered OpenGL framebuffer as a binary P6 `.ppm` file.
+`hold <keys> <sec>` holds keys for a fixed time, `press <keys>` emits one
+tap, and `down <keys>` / `up <keys>` hold and release keys independently
+(handy for overlapping inputs such as latching a run with Shift and then
+releasing Shift while still holding a direction).
 
 ## Source layout
 

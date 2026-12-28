@@ -9,8 +9,8 @@
 #include "ui.h"
 
 #define PLAYER_RADIUS 2.4f
-#define WALK_SPEED 11.0f
-#define RUN_SPEED 23.0f
+#define WALK_SPEED 22.0f
+#define RUN_SPEED 46.0f
 #define DEFAULT_ZOOM 3.6f
 #define MIN_ZOOM 1.4f
 #define MAX_ZOOM 6.0f
@@ -555,7 +555,9 @@ static void update_rooms(Game *g, float dt) {
 }
 
 static void update_camera(Game *g, float dt) {
-  float k = 1.0f - expf(-10.0f * dt);
+  /* Responsive follow damping: keeps Claire nearly centred even at the
+   * doubled run speed (46 u/s) without abrupt camera snapping. */
+  float k = 1.0f - expf(-22.0f * dt);
   if (k > 1.0f) k = 1.0f;
   g->cam_x += (g->px - g->cam_x) * k;
   g->cam_y += (g->py - g->cam_y) * k;
@@ -903,36 +905,61 @@ static void update_map(Game *g, const Input *in, float dt) {
   if (kd(in, SAPP_KEYCODE_A) || kd(in, SAPP_KEYCODE_LEFT)) ix -= 1.0f;
   if (kd(in, SAPP_KEYCODE_D) || kd(in, SAPP_KEYCODE_RIGHT)) ix += 1.0f;
 
-  if (ix != 0.0f || iy != 0.0f) {
+  bool has_move_input = (ix != 0.0f || iy != 0.0f);
+  if (has_move_input) {
     if (g->view_floor != g->player_floor) {
       g->view_floor = g->player_floor;
+    }
+    /* Shift is a run latch: while moving, pressing or holding either Shift
+     * latches running until movement input stops or we leave the map. */
+    if (kd(in, SAPP_KEYCODE_LEFT_SHIFT) || kd(in, SAPP_KEYCODE_RIGHT_SHIFT) ||
+        kp(in, SAPP_KEYCODE_LEFT_SHIFT) || kp(in, SAPP_KEYCODE_RIGHT_SHIFT)) {
+      g->run_latched = true;
     }
     float len = sqrtf(ix * ix + iy * iy);
     ix /= len;
     iy /= len;
-    bool run = kd(in, SAPP_KEYCODE_LEFT_SHIFT) || kd(in, SAPP_KEYCODE_RIGHT_SHIFT);
-    float speed = run ? RUN_SPEED : WALK_SPEED;
-    float prev_x = g->px;
+    float speed = g->run_latched ? RUN_SPEED : WALK_SPEED;
     WallSeg walls[MAX_FLOOR_WALLS];
     int nwalls = world_build_collision(&g->world, g->player_floor,
                                        g->world.doors, walls, MAX_FLOOR_WALLS);
-    float step_x = ix * speed * dt;
-    float step_y = iy * speed * dt;
-    float moved_x = 0.0f, moved_y = 0.0f;
-    world_move_circle(&g->world, g->player_floor, &g->px, &g->py,
-                      step_x, step_y, PLAYER_RADIUS, walls, nwalls,
-                      &moved_x, &moved_y);
-    bool blocked_x = fabsf(step_x) > 0.01f &&
-                     fabsf(moved_x) < fabsf(step_x) * 0.35f;
-    bool blocked_y = fabsf(step_y) > 0.01f &&
-                     fabsf(moved_y) < fabsf(step_y) * 0.35f;
-    doorway_corner_assist(g, walls, nwalls, ix, iy, blocked_x, blocked_y, dt);
+    float total_x = ix * speed * dt;
+    float total_y = iy * speed * dt;
+    /* Sub-step so a frame displacement never exceeds 1.0 unit. This keeps
+     * thin-wall collision and staircase thresholds solid on frame spikes. */
+    float max_axis = fmaxf(fabsf(total_x), fabsf(total_y));
+    int steps = (int)ceilf(max_axis / 1.0f);
+    if (steps < 1) steps = 1;
+    if (steps > 16) steps = 16;
+    float sub_x = total_x / (float)steps;
+    float sub_y = total_y / (float)steps;
+    float sub_dt = dt / (float)steps;
+    FloorId floor_before = g->player_floor;
+    for (int s = 0; s < steps; s++) {
+      float prev_x = g->px;
+      float moved_x = 0.0f, moved_y = 0.0f;
+      world_move_circle(&g->world, g->player_floor, &g->px, &g->py,
+                        sub_x, sub_y, PLAYER_RADIUS, walls, nwalls,
+                        &moved_x, &moved_y);
+      bool blocked_x = fabsf(sub_x) > 0.01f &&
+                       fabsf(moved_x) < fabsf(sub_x) * 0.35f;
+      bool blocked_y = fabsf(sub_y) > 0.01f &&
+                       fabsf(moved_y) < fabsf(sub_y) * 0.35f;
+      doorway_corner_assist(g, walls, nwalls, ix, iy, blocked_x, blocked_y,
+                            sub_dt);
+      check_stairs(g, prev_x, g->px, ix);
+      if (g->player_floor != floor_before) {
+        break;
+      }
+    }
     float target = atan2f(iy, ix);
     float diff = target - g->facing;
     while (diff > (float)M_PI) diff -= 2.0f * (float)M_PI;
     while (diff < -(float)M_PI) diff += 2.0f * (float)M_PI;
     g->facing += diff * ir_clampf(dt * 14.0f, 0.0f, 1.0f);
-    check_stairs(g, prev_x, g->px, ix);
+  } else {
+    /* Stopping always disarms the run latch: next movement starts walking. */
+    g->run_latched = false;
   }
 
   if (kd(in, SAPP_KEYCODE_Z)) {
@@ -1459,6 +1486,7 @@ void game_init(Game *g) {
   g->player_floor = FLOOR_1F;
   g->view_floor = FLOOR_1F;
   g->b1_discovered = false;
+  g->run_latched = false;
   g->current_room = 0;
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;
@@ -1586,6 +1614,9 @@ void game_update(Game *g, const Input *in, float dt) {
       break;
   }
 
+  if (g->screen != SCR_MAP) {
+    g->run_latched = false;
+  }
   update_doors(g, 0.0f);
   update_rooms(g, dt);
   update_camera(g, dt);

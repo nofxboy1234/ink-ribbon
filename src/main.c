@@ -41,6 +41,7 @@ static bool s_real_down[IR_KEY_COUNT];
 static bool s_real_edge[IR_KEY_COUNT];
 static bool s_prev_comb[IR_KEY_COUNT];
 static bool s_script_press[IR_KEY_COUNT];
+static bool s_script_persist[IR_KEY_COUNT];
 static bool s_real_mouse[3];
 static float s_raw_mouse_x = 0.0f;
 static float s_raw_mouse_y = 0.0f;
@@ -58,6 +59,8 @@ typedef enum ScriptCmdType {
   CMD_WAIT,
   CMD_ZOOM,
   CMD_SCREENSHOT,
+  CMD_DOWN,
+  CMD_UP,
   CMD_QUIT
 } ScriptCmdType;
 
@@ -250,6 +253,16 @@ static void load_script(const char *path) {
       c->nkeys = parse_key_combo(keytok, c->keys);
       c->type = CMD_PRESS;
       ok = c->nkeys > 0;
+    } else if (strcmp(cmd, "down") == 0 || strcmp(cmd, "up") == 0) {
+      char keytok[64];
+      int ki = 0;
+      while (*p && !isspace((unsigned char)*p) && ki < 63) {
+        keytok[ki++] = *p++;
+      }
+      keytok[ki] = '\0';
+      c->nkeys = parse_key_combo(keytok, c->keys);
+      c->type = (strcmp(cmd, "down") == 0) ? CMD_DOWN : CMD_UP;
+      ok = c->nkeys > 0;
     } else if (strcmp(cmd, "wait") == 0) {
       c->type = CMD_WAIT;
       c->dur = (float)atof(p);
@@ -351,6 +364,26 @@ static void script_step(void) {
         s_script_next_time = s_sim_time + 0.10;
         s_cmd_idx++;
         return;
+      case CMD_DOWN:
+        for (int i = 0; i < c->nkeys; i++) {
+          int k = c->keys[i];
+          if (k >= 0 && k < IR_KEY_COUNT) {
+            s_script_persist[k] = true;
+          }
+        }
+        s_script_next_time = s_sim_time + 0.05;
+        s_cmd_idx++;
+        return;
+      case CMD_UP:
+        for (int i = 0; i < c->nkeys; i++) {
+          int k = c->keys[i];
+          if (k >= 0 && k < IR_KEY_COUNT) {
+            s_script_persist[k] = false;
+          }
+        }
+        s_script_next_time = s_sim_time + 0.05;
+        s_cmd_idx++;
+        return;
       case CMD_QUIT:
         s_script_quit = true;
         s_script_next_time = s_sim_time + 0.05;
@@ -370,7 +403,7 @@ static void script_step(void) {
 static void build_input(Input *in) {
   memset(in, 0, sizeof(*in));
   bool script_down[IR_KEY_COUNT];
-  memset(script_down, 0, sizeof(script_down));
+  memcpy(script_down, s_script_persist, sizeof(script_down));
   for (int i = 0; i < s_hold_count; i++) {
     for (int k = 0; k < s_holds[i].nkeys; k++) {
       int key = s_holds[i].keys[k];
@@ -433,10 +466,12 @@ static void trace_write_snapshot(void) {
   }
   fprintf(s_trace_file,
           "{\"t\":%.3f,\"x\":%.3f,\"y\":%.3f,\"floor\":\"%s\",\"room\":\"%s\","
-          "\"facing\":%.3f,\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d}\n",
+          "\"facing\":%.3f,\"running\":%s,\"screen\":\"%s\",\"inv_count\":%d,"
+          "\"saves\":%d}\n",
           (double)s_game.time, (double)s_game.px, (double)s_game.py,
           s_game.player_floor == FLOOR_1F ? "1F" : "B1", room,
-          (double)s_game.facing, screen_name(s_game.screen), s_game.inv_count,
+          (double)s_game.facing, s_game.run_latched ? "true" : "false",
+          screen_name(s_game.screen), s_game.inv_count,
           game_save_count(&s_game));
   fflush(s_trace_file);
 }
@@ -486,6 +521,7 @@ static void app_init(void) {
   memset(s_real_edge, 0, sizeof(s_real_edge));
   memset(s_prev_comb, 0, sizeof(s_prev_comb));
   memset(s_script_press, 0, sizeof(s_script_press));
+  memset(s_script_persist, 0, sizeof(s_script_persist));
   memset(s_real_mouse, 0, sizeof(s_real_mouse));
   s_hold_count = 0;
   s_cmd_idx = 0;
