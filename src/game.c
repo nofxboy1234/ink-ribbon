@@ -509,13 +509,9 @@ static void open_use_item(Game *g, int ctx, ItemId required_hint) {
 /* World state updates                                                 */
 /* ------------------------------------------------------------------ */
 
-static void update_doors(Game *g, float dt) {
+static void update_doors(Game *g) {
   for (int i = 0; i < DOOR_COUNT; i++) {
     Door *d = &g->world.doors[i];
-    if (d->anim > 0.0f) {
-      d->anim -= dt * 2.2f;
-      if (d->anim < 0.0f) d->anim = 0.0f;
-    }
     if (d->state == DOOR_UNKNOWN && d->reveal_radius > 0.0f &&
         d->floor == g->player_floor) {
       bool in_adj_room = (g->current_room == d->room_a) ||
@@ -525,7 +521,6 @@ static void update_doors(Game *g, float dt) {
         float dy = g->py - d->y;
         if (dx * dx + dy * dy <= d->reveal_radius * d->reveal_radius) {
           d->state = d->auto_unlock ? DOOR_UNLOCKED : DOOR_LOCKED;
-          d->anim = 1.0f;
         }
       }
     }
@@ -766,9 +761,6 @@ static void do_map_interact(Game *g) {
     }
     it->collected = true;
     g->near_kind = NEAR_NONE;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "Obtained %s.", item_def(it->item)->name);
-    game_toast(g, buf);
     return;
   }
   if (g->near_kind == NEAR_FILE) {
@@ -782,22 +774,14 @@ static void do_map_interact(Game *g) {
     }
     wf->collected = true;
     int fid = wf->file_id;
-    const char *title = "file";
     if (fid >= 0 && fid < MAX_WORLD_FILES) {
       if (!g->file_acquired[fid]) {
         g->file_unread[fid] = true;
       }
       g->file_acquired[fid] = true;
       g->files_sel = fid;
-      const FileDef *fd = file_def(fid);
-      if (fd) {
-        title = fd->title;
-      }
     }
     g->near_kind = NEAR_NONE;
-    char buf[160];
-    snprintf(buf, sizeof(buf), "Obtained %s.", title);
-    game_toast(g, buf);
     return;
   }
   if (g->near_kind == NEAR_FACILITY) {
@@ -1156,7 +1140,7 @@ static void update_map(Game *g, const Input *in, float dt) {
     return;
   }
 
-  update_doors(g, 0.0f);
+  update_doors(g);
   compute_near(g);
   if (k_confirm(in)) {
     do_map_interact(g);
@@ -1507,7 +1491,6 @@ static void update_useitem(Game *g, const Input *in) {
     Door *d = &g->world.doors[2];
     d->state = DOOR_UNLOCKED;
     d->passable = true;
-    d->anim = 1.0f;
     game_toast(g, "Unlocked the courtyard gate.");
     open_map(g);
     return;
@@ -1516,7 +1499,6 @@ static void update_useitem(Game *g, const Input *in) {
     Door *d = &g->world.doors[10];
     d->state = DOOR_UNLOCKED;
     d->passable = true;
-    d->anim = 1.0f;
     game_toast(g, "Cut the chain.");
     open_map(g);
     return;
@@ -1558,10 +1540,7 @@ static void update_pickup(Game *g, const Input *in) {
     return;
   }
   it->collected = true;
-  char buf[160];
-  snprintf(buf, sizeof(buf), "Obtained %s.", item_def(it->item)->name);
   open_map(g);
-  game_toast(g, buf);
 }
 
 static void update_save(Game *g, const Input *in) {
@@ -1715,7 +1694,7 @@ void game_init(Game *g) {
   g->request_quit = false;
 
   update_rooms(g, 0.0f);
-  update_doors(g, 0.0f);
+  update_doors(g);
   compute_near(g);
 }
 
@@ -1748,7 +1727,7 @@ void game_update(Game *g, const Input *in, float dt) {
     g->ui_fade = 1.0f;
   }
 
-  update_doors(g, dt);
+  update_doors(g);
 
   switch (g->screen) {
     case SCR_MAP:
@@ -1784,7 +1763,7 @@ void game_update(Game *g, const Input *in, float dt) {
     g->was_moving = false;
     g->turning_in_place = false;
   }
-  update_doors(g, 0.0f);
+  update_doors(g);
   update_rooms(g, dt);
   update_camera(g, dt);
   update_map_pointer(g, in, dt);

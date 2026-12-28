@@ -1511,13 +1511,6 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   float h = d->horizontal ? th : len;
   float x = cx - w * 0.5f, y = cy - h * 0.5f;
 
-  if (d->anim > 0.0f) {
-    float p = d->anim;
-    uint32_t glowc = d->state == DOOR_UNLOCKED ? 0x4b6ed4
-                     : (d->state == DOOR_LOCKED ? 0xd4353a : 0xdddddd);
-    r_rect(x - 6.0f * p - 2.0f, y - 6.0f * p - 2.0f, w + 12.0f * p + 4.0f,
-           h + 12.0f * p + 4.0f, ir_hex(glowc, 0.20f * p * a));
-  }
   r_rect(x - 1.2f, y - 1.2f, w + 2.4f, h + 2.4f,
          ir_hex(0x0a0b0d, 0.95f * a));
   float edge = fmaxf(1.2f, th * 0.13f);

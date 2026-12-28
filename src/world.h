@@ -138,7 +138,6 @@ typedef struct Door {
   bool has_gap;
   Gap gaps[2];
   int ngaps;
-  float anim;
   bool passable;
 } Door;
 
