@@ -19,6 +19,7 @@
 #define DESC_W 420.0f
 #define QUICK_CX 945.0f
 #define QUICK_CY 432.0f
+#define CURSOR_RADIUS 13.5f
 
 #define FILE_WRAP_MAX 300
 #define FILE_LINE_LEN 192
@@ -495,23 +496,10 @@ static void draw_fade_rule(float y, float x0, float x1, float alpha) {
 /* ------------------------------------------------------------------ */
 
 static FontId label_font_for_zoom(float z) {
-  static const FontId fonts[] = {
-    F_REG_17, F_REG_18, F_REG_20, F_REG_22, F_REG_24, F_REG_28
-  };
-  static const float sizes[] = { 17.0f, 18.0f, 20.0f, 22.0f, 24.0f, 28.0f };
-  /* ~1.35x larger than the first-pass label sizing so names read clearly
-   * against detailed rooms at every zoom level. */
-  float target = ir_clampf(16.0f * 1.35f * powf(z / 3.6f, 0.55f), 17.0f, 27.0f);
-  int best = 0;
-  float best_d = 1e9f;
-  for (int i = 0; i < 6; i++) {
-    float d = fabsf(sizes[i] - target);
-    if (d < best_d) {
-      best_d = d;
-      best = i;
-    }
-  }
-  return fonts[best];
+  if (z < 1.75f) return F_REG_20;
+  if (z < 2.35f) return F_REG_24;
+  if (z < 3.20f) return F_REG_28;
+  return F_REG_32;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1079,37 +1067,45 @@ static void draw_stair_graphic(const StairGraphic *st, const MapView *m,
   if (alpha <= 0.01f) {
     return;
   }
-  float sx0 = mv_sx(m, st->x0);
   float sy0 = mv_sy(m, st->y0);
-  float sx1 = mv_sx(m, st->x1);
   float sy1 = mv_sy(m, st->y1);
-  float w = sx1 - sx0, h = sy1 - sy0;
-  r_rect(sx0, sy0, w, h, ir_hex(0x15181a, 0.62f * alpha));
-  float inset = 0.9f * m->z;
-  IrColor top = ir_hex(0x8a8f8b, 0.34f * alpha);
-  IrColor bot = ir_hex(0x535754, 0.30f * alpha);
-  r_rect_grad_v(sx0 + inset, sy0 + inset, w - 2.0f * inset, h - 2.0f * inset,
-                top, bot);
-  r_rect_grad_v(sx0 + inset, sy0 + inset, w - 2.0f * inset, 2.4f * m->z,
-                ir_hex(0x0b0d0e, 0.5f * alpha), ir_hex(0x0b0d0e, 0.0f));
-  r_rect_outline(sx0, sy0, w, h, 1.3f, ir_hex(0x14171a, 0.88f * alpha));
-  r_rect_outline(sx0 + inset, sy0 + inset, w - 2.0f * inset, h - 2.0f * inset,
-                 1.0f, ir_hex(0x6e736f, 0.45f * alpha));
-  IrColor c_top = ir_hex(0x939894, 0.92f * alpha);
-  IrColor c_bot = ir_hex(0x5e6360, 0.92f * alpha);
-  float th = ir_clampf(0.60f * m->z, 1.1f, 2.3f);
+  /* No background slab: the room fill shows directly between the treads. */
+  float top = sy0 + 1.5f;
+  float bottom = sy1 - 1.5f;
+  if (bottom <= top) {
+    return;
+  }
+  float th = ir_clampf(1.45f * m->z, 1.4f, 7.0f);
   for (int i = 1; i <= st->lines; i++) {
-    float wx = st->x0 + (st->x1 - st->x0) * (float)i / (float)(st->lines + 1);
+    float t = (float)i / (float)(st->lines + 1);
+    float wx = st->x0 + (st->x1 - st->x0) * t;
+    float fade = 1.0f;
+    if (st->fade_dir > 0) {
+      fade = 1.0f - ir_smoothstep(0.42f, 1.0f, t);
+    } else if (st->fade_dir < 0) {
+      fade = 1.0f - ir_smoothstep(0.42f, 1.0f, 1.0f - t);
+    } else {
+      /* Break Room basement: solid west/mid, gentle fade on far east steps. */
+      fade = 1.0f - 0.68f * ir_smoothstep(0.68f, 1.0f, t);
+    }
+    float a = 0.95f * fade * alpha;
+    if (a <= 0.01f) {
+      continue;
+    }
     float px = mv_sx(m, wx);
-    r_rect_grad_v(px - th * 0.5f, sy0 + inset + 1.0f, th,
-                  h - 2.0f * inset - 2.0f, c_top, c_bot);
+    r_rect(px - th * 0.5f, top, th, bottom - top, ir_hex(0x7c807c, a));
   }
   if (st->handrail) {
-    float ry = mv_sy(m, st->y1);
-    r_line(sx0 - 0.8f * m->z, ry + 1.0f, sx1 + 0.8f * m->z, ry + 1.0f, 2.6f,
-           ir_hex(0x050607, 0.7f * alpha));
-    r_line(sx0 - 0.8f * m->z, ry, sx1 + 0.8f * m->z, ry, 1.9f,
-           ir_hex(0xb2b6b2, 0.82f * alpha));
+    /* RE2R L-shaped rail: left vertical from top wall, bottom to x1 + 3. */
+    float rx = mv_sx(m, st->x0 - 6.0f);
+    float ry0 = mv_sy(m, st->y0);
+    float ry1 = mv_sy(m, st->y1);
+    float rx1 = mv_sx(m, st->x1 + 3.0f);
+    float rail_w = ir_clampf(0.55f * m->z, 1.6f, 3.2f);
+    IrColor rail = ir_hex(0x8d928e, 0.88f * alpha);
+    r_line(rx, ry0, rx, ry1, rail_w, rail);
+    r_line(rx, ry1, rx1, ry1, rail_w, rail);
+    r_rect(rx - rail_w * 0.5f, ry1 - rail_w * 0.5f, rail_w, rail_w, rail);
   }
 }
 
@@ -1117,30 +1113,37 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   if (alpha <= 0.01f) {
     return;
   }
-  IrColor line = ir_hex(0x9a9f9b, 0.86f * alpha);
-  IrColor dim = ir_hex(0x7e837f, 0.80f * alpha);
-  /* Horizontal run: x 592..626, y 214..229 */
-  float hx0 = mv_sx(m, 592.0f), hy0 = mv_sy(m, 214.0f);
-  float hw = 34.0f * m->z, hh = 15.0f * m->z;
-  r_rect(hx0, hy0, hw, hh, ir_hex(0x9a9f9b, 0.10f * alpha));
-  r_rect_outline(hx0, hy0, hw, hh, 1.3f, dim);
+  float bar_w = ir_clampf(1.45f * m->z, 1.4f, 7.0f);
+  float rail_w = ir_clampf(0.55f * m->z, 1.6f, 3.2f);
+  /* Upper horizontal run: x 592..626, y 214..229 (fade right -> left). */
+  float hx0 = mv_sx(m, 592.0f), hx1 = mv_sx(m, 626.0f);
+  float hy0 = mv_sy(m, 214.0f), hy1 = mv_sy(m, 229.0f);
+  IrColor rail_l = ir_hex(0x7c807c, 0.05f * 0.80f * alpha);
+  IrColor rail_r = ir_hex(0x7c807c, 0.92f * 0.80f * alpha);
+  r_rect_grad_h(hx0, hy0 - rail_w * 0.5f, hx1 - hx0, rail_w, rail_l, rail_r);
+  r_rect_grad_h(hx0, hy1 - rail_w * 0.5f, hx1 - hx0, rail_w, rail_l, rail_r);
   for (int i = 0; i < 15; i++) {
-    float wx = 594.4f + (float)i * 2.0f;
-    r_line(mv_sx(m, wx), mv_sy(m, 215.6f), mv_sx(m, wx), mv_sy(m, 227.4f),
-           1.35f, line);
+    float t = (float)i / 14.0f;
+    float wx = 592.0f + (626.0f - 592.0f) * t;
+    float a = (0.05f + 0.87f * t) * alpha;
+    float px = mv_sx(m, wx);
+    r_rect(px - bar_w * 0.5f, hy0, bar_w, hy1 - hy0, ir_hex(0x7c807c, a));
   }
-  /* Landing: x 626..638, y 214..229 */
-  float lx = mv_sx(m, 626.0f), lw = 12.0f * m->z, lh = 15.0f * m->z;
-  r_rect(lx, hy0, lw, lh, ir_hex(0x9a9f9b, 0.12f * alpha));
-  r_rect_outline(lx, hy0, lw, lh, 1.4f, dim);
-  /* Vertical run: x 626..638, y 229..249 */
-  float vy = mv_sy(m, 229.0f), vh = 20.0f * m->z;
-  r_rect(lx, vy, lw, vh, ir_hex(0x9a9f9b, 0.10f * alpha));
-  r_rect_outline(lx, vy, lw, vh, 1.3f, dim);
+  /* Crisp open landing: x 626..638, y 214..229. */
+  float lx = mv_sx(m, 626.0f), ly = mv_sy(m, 214.0f);
+  float lw = mv_sx(m, 638.0f) - lx, lh = mv_sy(m, 229.0f) - ly;
+  r_rect_outline(lx, ly, lw, lh, rail_w, ir_hex(0x8a8f8b, 0.86f * alpha));
+  /* Lower vertical run: x 626..638, y 229..249. */
+  float vx0 = mv_sx(m, 626.0f), vx1 = mv_sx(m, 638.0f);
+  float vy0 = mv_sy(m, 229.0f), vy1 = mv_sy(m, 249.0f);
+  IrColor rail = ir_hex(0x8a8f8b, 0.86f * alpha);
+  r_rect(vx0 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
+  r_rect(vx1 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
   for (int i = 0; i < 9; i++) {
     float wy = 231.0f + (float)i * 2.0f;
-    r_line(mv_sx(m, 627.5f), mv_sy(m, wy), mv_sx(m, 636.5f), mv_sy(m, wy),
-           1.35f, line);
+    float py = mv_sy(m, wy);
+    r_rect(vx0, py - bar_w * 0.5f, vx1 - vx0, bar_w,
+           ir_hex(0x7c807c, 0.86f * alpha));
   }
 }
 
@@ -1166,8 +1169,9 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   }
   float cx = mv_sx(m, d->x), cy = mv_sy(m, d->y);
   float len = d->width * m->z;
-  if (len < 10.0f) len = 10.0f;
-  float th = ir_clampf(3.3f * m->z, 5.5f, 9.0f);
+  bool gate = (d->id == 0 || d->id == 1);
+  float th = gate ? ir_clampf(3.0f * m->z, 5.0f, 26.0f)
+                  : ir_clampf(3.6f * m->z, 5.0f, 26.0f);
   float w = d->horizontal ? len : th;
   float h = d->horizontal ? th : len;
   float x = cx - w * 0.5f, y = cy - h * 0.5f;
@@ -1176,40 +1180,20 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
     float p = d->anim;
     uint32_t glowc = d->state == DOOR_UNLOCKED ? 0x4b6ed4
                      : (d->state == DOOR_LOCKED ? 0xd4353a : 0xdddddd);
-    r_round_rect(x - 7.0f * p - 2.0f, y - 7.0f * p - 2.0f, w + 14.0f * p + 4.0f,
-                 h + 14.0f * p + 4.0f, 4.0f, ir_hex(glowc, 0.20f * p * a));
+    r_rect(x - 6.0f * p - 2.0f, y - 6.0f * p - 2.0f, w + 12.0f * p + 4.0f,
+           h + 12.0f * p + 4.0f, ir_hex(glowc, 0.20f * p * a));
   }
-  r_round_rect(x - 1.5f, y - 1.5f, w + 3.0f, h + 3.0f, 2.5f,
-               ir_hex(0x07080a, 0.92f * a));
+  r_rect(x - 1.2f, y - 1.2f, w + 2.4f, h + 2.4f,
+         ir_hex(0x0a0b0d, 0.95f * a));
+  float edge = fmaxf(1.2f, th * 0.13f);
   if (d->state == DOOR_UNKNOWN) {
-    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x555555, a));
-    r_round_rect(x + 1.1f, y + 1.1f, w - 2.2f, h - 2.2f, 1.5f,
-                 ir_hex(0xc8c8c8, a));
-    if (d->horizontal) {
-      r_rect(x + 2.0f, y + 1.5f, w - 4.0f, 1.4f, ir_hex(0xe8e8e8, 0.7f * a));
-    } else {
-      r_rect(x + 1.5f, y + 2.0f, 1.4f, h - 4.0f, ir_hex(0xe8e8e8, 0.7f * a));
-    }
+    r_rect(x, y, w, h, ir_hex(0xc8c8c8, a));
   } else if (d->state == DOOR_LOCKED) {
-    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x9b1c20, a));
-    if (d->horizontal) {
-      r_rect(x + 1.5f, y + 1.0f, w - 3.0f, 1.8f, ir_hex(0xd4353a, 0.95f * a));
-      r_rect(x + 1.5f, y + h - 2.4f, w - 3.0f, 1.4f, ir_hex(0x5e0f12, 0.8f * a));
-    } else {
-      r_rect(x + 1.0f, y + 1.5f, 1.8f, h - 3.0f, ir_hex(0xd4353a, 0.95f * a));
-      r_rect(x + w - 2.4f, y + 1.5f, 1.4f, h - 3.0f, ir_hex(0x5e0f12, 0.8f * a));
-    }
-    r_round_rect_outline(x, y, w, h, 2.0f, 1.2f, ir_hex(0x360a0c, 0.9f * a));
+    r_rect(x, y, w, h, ir_hex(0x8c1b1f, a));
+    r_rect(x, y, w, edge, ir_hex(0xb2292e, 0.95f * a));
   } else {
-    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x2b49a8, a));
-    if (d->horizontal) {
-      r_rect(x + 1.5f, y + 1.0f, w - 3.0f, 1.8f, ir_hex(0x4b6ed4, 0.95f * a));
-      r_rect(x + 1.5f, y + h - 2.4f, w - 3.0f, 1.4f, ir_hex(0x16265e, 0.8f * a));
-    } else {
-      r_rect(x + 1.0f, y + 1.5f, 1.8f, h - 3.0f, ir_hex(0x4b6ed4, 0.95f * a));
-      r_rect(x + w - 2.4f, y + 1.5f, 1.4f, h - 3.0f, ir_hex(0x16265e, 0.8f * a));
-    }
-    r_round_rect_outline(x, y, w, h, 2.0f, 1.2f, ir_hex(0x0c1638, 0.9f * a));
+    r_rect(x, y, w, h, ir_hex(0x2a4496, a));
+    r_rect(x, y, w, edge, ir_hex(0x3e5cc2, 0.95f * a));
   }
 }
 
@@ -1234,10 +1218,17 @@ static void draw_room_label(const Room *r, const MapView *m) {
   }
   float line_h = r_font_line_height(f) * 0.86f;
   float total = (float)(n - 1) * line_h;
+  IrColor outline = ir_hex(0x08080a, 0.85f * a);
+  IrColor main = ir_hex(0xf0f0ee, a);
+  const float off = 1.2f;
   for (int i = 0; i < n; i++) {
     float ty = cy - total * 0.5f + (float)i * line_h -
                r_font_line_height(f) * 0.5f;
-    r_text_shadow(f, cx, ty, ir_hex(0xe6e6e6, a), IR_ALIGN_CENTER, lines[i]);
+    r_text_align(f, cx - off, ty, outline, IR_ALIGN_CENTER, lines[i]);
+    r_text_align(f, cx + off, ty, outline, IR_ALIGN_CENTER, lines[i]);
+    r_text_align(f, cx, ty - off, outline, IR_ALIGN_CENTER, lines[i]);
+    r_text_align(f, cx, ty + off, outline, IR_ALIGN_CENTER, lines[i]);
+    r_text_align(f, cx, ty, main, IR_ALIGN_CENTER, lines[i]);
   }
 }
 
@@ -1327,41 +1318,48 @@ static void draw_buff_badge(float x, float y) {
               HX(0x2e7d32));
 }
 
+static void draw_re2r_popup(float cx, float cy, const char *label,
+                            const char *hint, float lw) {
+  const FontId lf = F_REG_24;
+  const float bh = 38.0f;
+  float tw = r_text_width(lf, label);
+  float bw = fmaxf(254.0f, tw + 54.0f);
+  float bx = cx + 33.0f;
+  bool on_right = true;
+  if (bx + bw > lw - 24.0f) {
+    bx = cx - 33.0f - bw;
+    on_right = false;
+  }
+  float by = cy - 41.0f;
+  /* Crisp diagonal connector from the circle outer edge at -34 degrees to
+   * the vertical centre of the box's near edge. */
+  float sx = cx + (on_right ? 1.0f : -1.0f) * CURSOR_RADIUS * 0.829f;
+  float sy = cy - CURSOR_RADIUS * 0.559f;
+  float ex = on_right ? bx : (bx + bw);
+  float ey = by + bh * 0.50f;
+  r_line(sx, sy, ex, ey, 1.8f, ir_hex(0xa5a5a5, 0.72f));
+  /* Sharp RE2R label bar. */
+  r_rect(bx, by, bw, bh, ir_rgb(0.039f, 0.031f, 0.031f, 0.74f));
+  r_rect_outline(bx, by, bw, bh, 1.4f, ir_hex(0x969696, 0.65f));
+  r_text(lf, bx + 10.0f, by + (bh - r_font_line_height(lf)) * 0.5f,
+         ir_hex(0xe8e8e6, 0.96f), label);
+  if (hint && hint[0]) {
+    const FontId hf = F_REG_22;
+    r_text_align(hf, bx + bw - 10.0f,
+                 by + (bh - r_font_line_height(hf)) * 0.5f,
+                 ir_hex(0xb8b8b6, 0.82f), IR_ALIGN_RIGHT, hint);
+  }
+}
+
 static void draw_callout(const Game *g, const MapView *m) {
   float tx = mv_sx(m, g->near_wx);
   float ty = mv_sy(m, g->near_wy);
-  const char *key = "F / Enter";
-  const char *label = g->near_action;
-  const float kh = 24.0f;
-  const FontId kf = F_SEMI_14;
-  const FontId lf = F_REG_18;
-  float kw = keycap_w(kf, key, kh);
-  float tw = r_text_width(lf, label);
-  float bw = 11.0f + kw + 9.0f + tw + 13.0f;
-  float bh = 40.0f;
-  float bx = tx + 34.0f;
-  float by = ty - bh * 0.5f;
-  if (bx + bw > m->lw - 24.0f) {
-    bx = tx - 34.0f - bw;
+  float ox = g->cursor_on_player ? g->cursor_x : tx;
+  float oy = g->cursor_on_player ? g->cursor_y : ty;
+  draw_re2r_popup(ox, oy, g->near_action, "[F]", m->lw);
+  if (!g->cursor_on_player) {
+    r_ring(ox, oy, CURSOR_RADIUS, 2.0f, ir_hex(0xa5a5a5, 0.72f));
   }
-  bx = ir_clampf(bx, 20.0f, m->lw - 20.0f - bw);
-  by = ir_clampf(by, 60.0f, m->lh - 150.0f);
-
-  /* Target reticle dot */
-  r_circle(tx, ty, 4.6f, HXA(0x0b0b0d, 0.85f));
-  r_ring(tx, ty, 5.0f, 1.5f, HXA(0xe4e4e0, 0.95f));
-  /* Connector line */
-  float ex = (tx < bx) ? bx : (tx > bx + bw ? bx + bw : ir_clampf(tx, bx + 10.0f, bx + bw - 10.0f));
-  float ey = by + bh * 0.5f;
-  r_line(tx, ty, ex, ey, 1.2f, HXA(0xe4e4e0, 0.5f));
-  /* Callout box */
-  r_round_rect(bx - 2.0f, by - 2.0f, bw + 4.0f, bh + 4.0f, 3.0f,
-               ir_hex(0xffffff, 0.05f));
-  r_round_rect(bx, by, bw, bh, 2.0f, HXA(0x0a0a0c, 0.9f));
-  r_round_rect_outline(bx, by, bw, bh, 2.0f, 1.3f, HXA(0xd4d4d0, 0.95f));
-  draw_keycap(bx + 10.0f, by + bh * 0.5f, key, kf, kh, 1.0f);
-  r_text(lf, bx + 10.0f + kw + 9.0f,
-         by + (bh - r_font_line_height(lf)) * 0.5f, HX(0xf0f0ee), label);
 }
 
 static void draw_map_prompt_bar(float lw) {
@@ -1440,18 +1438,41 @@ static void draw_map_hud(const Game *g, const MapView *m) {
   draw_map_prompt_bar(lw);
 }
 
+static void draw_taper_quad(float cx, float cy, float dx, float dy,
+                            float d0, float d1, float h0, float h1,
+                            IrColor c0, IrColor c1) {
+  float px = -dy, py = dx;
+  float x0 = cx + dx * d0, y0 = cy + dy * d0;
+  float x1 = cx + dx * d1, y1 = cy + dy * d1;
+  r_quad_col(x0 + px * h0, y0 + py * h0, c0,
+             x0 - px * h0, y0 - py * h0, c0,
+             x1 - px * h1, y1 - py * h1, c1,
+             x1 + px * h1, y1 + py * h1, c1);
+}
+
 static void draw_cursor_reticle(const Game *g, float lw, float lh) {
   float cx = ir_clampf(g->cursor_x, 0.0f, lw);
   float cy = ir_clampf(g->cursor_y, 0.0f, lh);
-  r_rect(0.0f, cy - 0.5f, lw, 1.0f, ir_hex(0xffffff, 0.22f));
-  r_rect(cx - 0.5f, 0.0f, 1.0f, lh, ir_hex(0xffffff, 0.22f));
-  r_ring(cx, cy, 14.0f, 1.3f, ir_hex(0xcccccc, 0.5f));
+  const float r0 = CURSOR_RADIUS + 0.5f;
+  IrColor c0 = ir_hex(0xb0b0b0, 0.62f);
+  IrColor c1 = ir_hex(0xb0b0b0, 0.38f);
+  IrColor c2 = ir_hex(0xb0b0b0, 0.0f);
+  const float dirs[4][2] = { {1.0f, 0.0f}, {-1.0f, 0.0f},
+                             {0.0f, -1.0f}, {0.0f, 1.0f} };
+  for (int i = 0; i < 4; i++) {
+    float dx = dirs[i][0], dy = dirs[i][1];
+    draw_taper_quad(cx, cy, dx, dy, r0, r0 + 160.0f, 1.30f, 0.85f, c0, c1);
+    draw_taper_quad(cx, cy, dx, dy, r0 + 160.0f, r0 + 440.0f,
+                    0.85f, 0.25f, c1, c2);
+  }
+  r_ring(cx, cy, CURSOR_RADIUS, 2.0f, ir_hex(0xa5a5a5, 0.72f));
 }
 
 static const char *door_hover_label(const Door *d) {
-  if (d->state == DOOR_LOCKED) return "Locked Door";
+  if (d->state == DOOR_UNKNOWN) return "Door";
   if (d->state == DOOR_UNLOCKED) return "Unlocked Door";
-  return "Door";
+  if (d->id == 10) return "Chained Door";
+  return "Locked Door";
 }
 
 static void draw_hover_tooltip(const Game *g, const MapView *m) {
@@ -1463,6 +1484,7 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   float best_d2 = 18.0f * 18.0f + 0.001f;
   const char *label = NULL;
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    if (g->near_kind == NEAR_ITEM && g->near_index == i) continue;
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
     const Room *r = &w->rooms[it->room_id];
@@ -1477,6 +1499,7 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     }
   }
   for (int i = 0; i < FACILITY_COUNT; i++) {
+    if (g->near_kind == NEAR_FACILITY && g->near_index == i) continue;
     const Facility *fac = &w->facilities[i];
     if (fac->floor != vf) continue;
     const Room *r = &w->rooms[fac->room_id];
@@ -1490,6 +1513,7 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     }
   }
   for (int i = 0; i < DOOR_COUNT; i++) {
+    if (g->near_kind == NEAR_DOOR && g->near_index == i) continue;
     const Door *d = &w->doors[i];
     if (d->floor != vf) continue;
     float ra = w->rooms[d->room_a].revealed
@@ -1517,26 +1541,7 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   if (!label) {
     return;
   }
-  const FontId f = F_REG_17;
-  float tw = r_text_width(f, label);
-  float bw = tw + 24.0f;
-  float bh = 30.0f;
-  float bx = g->cursor_x + 22.0f;
-  float by = g->cursor_y + 14.0f;
-  if (bx + bw > m->lw - 24.0f) {
-    bx = g->cursor_x - 22.0f - bw;
-  }
-  if (by + bh > m->lh - 118.0f) {
-    by = g->cursor_y - 14.0f - bh;
-  }
-  bx = ir_clampf(bx, 20.0f, m->lw - 20.0f - bw);
-  by = ir_clampf(by, 60.0f, m->lh - 120.0f - bh);
-  r_round_rect(bx - 2.0f, by - 2.0f, bw + 4.0f, bh + 4.0f, 3.0f,
-               ir_rgb(0.0f, 0.0f, 0.0f, 0.35f));
-  r_round_rect(bx, by, bw, bh, 2.0f, HXA(0x0b0b0d, 0.90f));
-  r_round_rect_outline(bx, by, bw, bh, 2.0f, 1.2f, HXA(0xcfcfcb, 0.85f));
-  r_text(f, bx + 12.0f, by + (bh - r_font_line_height(f)) * 0.5f,
-         HX(0xf0f0ee), label);
+  draw_re2r_popup(g->cursor_x, g->cursor_y, label, NULL, m->lw);
 }
 
 static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {

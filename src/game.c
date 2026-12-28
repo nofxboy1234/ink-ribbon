@@ -865,6 +865,21 @@ static void map_logical_size(float *lw, float *lh) {
   *lw = (h > 0) ? (float)w * 1080.0f / (float)h : 1920.0f;
 }
 
+static void reset_map_view(Game *g) {
+  bool needs_reset = !g->cursor_on_player ||
+                     fabsf(g->pan_x) > 0.01f ||
+                     fabsf(g->pan_y) > 0.01f ||
+                     fabsf(g->zoom - DEFAULT_ZOOM) > 0.01f;
+  g->zoom = DEFAULT_ZOOM;
+  g->zoom_target = DEFAULT_ZOOM;
+  g->pan_x = 0.0f;
+  g->pan_y = 0.0f;
+  g->cursor_on_player = true;
+  if (needs_reset) {
+    g->pointer_warp_requested = true;
+  }
+}
+
 /* Map cursor + drag panning. The cursor is locked to Claire until the mouse
  * moves, then becomes a free screen-space reticle; dragging pans both the map
  * and the reticle by the same delta so the grabbed point stays under it. */
@@ -886,7 +901,7 @@ static void update_map_pointer(Game *g, const Input *in) {
     if (g->cursor_on_player) {
       g->cursor_on_player = false;
     }
-    if (in->mouse_down[0] || in->mouse_down[1] || in->mouse_down[2]) {
+    if (in->mouse_down[0]) {
       g->pan_x = ir_clampf(g->pan_x + mdx, -PAN_LIMIT_X, PAN_LIMIT_X);
       g->pan_y = ir_clampf(g->pan_y + mdy, -PAN_LIMIT_Y, PAN_LIMIT_Y);
     }
@@ -959,6 +974,10 @@ static void update_map(Game *g, const Input *in, float dt) {
   if (kd(in, SAPP_KEYCODE_D) || kd(in, SAPP_KEYCODE_RIGHT)) ix += 1.0f;
 
   bool has_move_input = (ix != 0.0f || iy != 0.0f);
+  if (has_move_input && !g->prev_move_input) {
+    reset_map_view(g);
+  }
+  g->prev_move_input = has_move_input;
   if (has_move_input) {
     if (g->view_floor != g->player_floor) {
       g->view_floor = g->player_floor;
@@ -1065,12 +1084,7 @@ static void update_map(Game *g, const Input *in, float dt) {
   g->zoom_target = ir_clampf(g->zoom_target, MIN_ZOOM, MAX_ZOOM);
 
   if (kp(in, SAPP_KEYCODE_R)) {
-    g->zoom = DEFAULT_ZOOM;
-    g->zoom_target = DEFAULT_ZOOM;
-    g->pan_x = 0.0f;
-    g->pan_y = 0.0f;
-    g->cursor_on_player = true;
-    g->pointer_warp_requested = true;
+    reset_map_view(g);
   }
 
   if (g->b1_discovered) {
@@ -1578,6 +1592,7 @@ void game_init(Game *g) {
   g->run_latched = false;
   g->was_moving = false;
   g->turning_in_place = false;
+  g->prev_move_input = false;
   g->current_room = 0;
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;
@@ -1717,6 +1732,7 @@ void game_update(Game *g, const Input *in, float dt) {
     g->run_latched = false;
     g->was_moving = false;
     g->turning_in_place = false;
+    g->prev_move_input = false;
   }
   update_doors(g, 0.0f);
   update_rooms(g, dt);

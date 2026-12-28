@@ -571,51 +571,51 @@ void world_init(World *w) {
   }
 
   /* Doors */
-  setup_door(&w->doors[0], 0, "Main Gate", 316.0f, 290.0f, true, 14.0f,
+  setup_door(&w->doors[0], 0, "Main Gate", 316.0f, 290.0f, true, 17.5f,
              FLOOR_1F, 2, -1, 0.0f, false, ITEM_NONE);
-  setup_door(&w->doors[1], 1, "Street Gate", 316.0f, 393.0f, true, 14.0f,
+  setup_door(&w->doors[1], 1, "Street Gate", 316.0f, 393.0f, true, 17.5f,
              FLOOR_1F, 2, -1, 0.0f, false, ITEM_NONE);
   setup_door(&w->doors[2], 2, "Courtyard Wire Fence Gate", 618.0f, 255.0f,
-             true, 12.0f, FLOOR_1F, 3, 4, 24.0f, false,
+             true, 11.5f, FLOOR_1F, 3, 4, 24.0f, false,
              ITEM_COURTYARD_KEY);
   w->doors[2].has_gap = true;
   w->doors[2].gaps[0] = (Gap){ true, 255.0f, 612.0f, 624.0f };
   w->doors[2].ngaps = 1;
 
   setup_door(&w->doors[3], 3, "Fire Escape Door", 587.0f, 245.0f, false,
-             12.0f, FLOOR_1F, 4, 5, 22.0f, true, ITEM_NONE);
+             11.5f, FLOOR_1F, 4, 5, 22.0f, true, ITEM_NONE);
   w->doors[3].has_gap = true;
   w->doors[3].gaps[0] = (Gap){ false, 587.0f, 239.0f, 251.0f };
   w->doors[3].ngaps = 1;
 
   setup_door(&w->doors[4], 4, "Watchman's Room Door", 575.0f, 232.0f, true,
-             10.0f, FLOOR_1F, 6, -1, 18.0f, true, ITEM_NONE);
+             10.5f, FLOOR_1F, 6, -1, 18.0f, true, ITEM_NONE);
   w->doors[4].has_gap = true;
   w->doors[4].gaps[0] = (Gap){ true, 232.0f, 570.0f, 580.0f };
   w->doors[4].ngaps = 1;
 
-  setup_door(&w->doors[5], 5, "Locked Door", 535.0f, 212.0f, false, 10.0f,
+  setup_door(&w->doors[5], 5, "Locked Door", 535.0f, 212.0f, false, 10.5f,
              FLOOR_1F, 5, -1, 18.0f, false, ITEM_NONE);
-  setup_door(&w->doors[6], 6, "Locked Door", 537.0f, 121.0f, false, 10.0f,
+  setup_door(&w->doors[6], 6, "Locked Door", 537.0f, 121.0f, false, 10.5f,
              FLOOR_1F, 5, -1, 18.0f, false, ITEM_NONE);
-  setup_door(&w->doors[7], 7, "Locked Door", 474.0f, 147.0f, true, 14.0f,
+  setup_door(&w->doors[7], 7, "Locked Door", 474.0f, 147.0f, true, 14.5f,
              FLOOR_1F, 5, -1, 18.0f, false, ITEM_NONE);
-  setup_door(&w->doors[8], 8, "Locked Door", 406.0f, 206.0f, false, 16.0f,
+  setup_door(&w->doors[8], 8, "Locked Door", 406.0f, 206.0f, false, 15.5f,
              FLOOR_1F, 5, -1, 18.0f, false, ITEM_NONE);
 
-  setup_door(&w->doors[9], 9, "Break Room Door", 596.0f, 65.0f, true, 10.0f,
+  setup_door(&w->doors[9], 9, "Break Room Door", 596.0f, 65.0f, true, 10.5f,
              FLOOR_1F, 7, 8, 18.0f, true, ITEM_NONE);
   w->doors[9].has_gap = true;
   w->doors[9].gaps[0] = (Gap){ true, 65.0f, 591.0f, 601.0f };
   w->doors[9].ngaps = 1;
 
-  setup_door(&w->doors[10], 10, "Chained Door", 306.0f, 340.0f, true, 12.0f,
+  setup_door(&w->doors[10], 10, "Chained Door", 306.0f, 340.0f, true, 11.5f,
              FLOOR_B1, 9, 10, 24.0f, false, ITEM_CUTTING_TOOL);
   w->doors[10].has_gap = true;
   w->doors[10].gaps[0] = (Gap){ true, 340.0f, 300.0f, 312.0f };
   w->doors[10].ngaps = 1;
 
-  setup_door(&w->doors[11], 11, "Locked Door", 499.0f, 108.0f, true, 10.0f,
+  setup_door(&w->doors[11], 11, "Locked Door", 499.0f, 108.0f, true, 10.5f,
              FLOOR_B1, 11, -1, 22.0f, false, ITEM_NONE);
 
   /* World items */
@@ -663,10 +663,10 @@ void world_init(World *w) {
   w->world_files[1] = (WorldFile){ 2, 570.0f, 180.0f, FLOOR_1F, 6, false };
 
   /* Stairs (graphics) */
-  w->stairs[0] = (StairGraphic){ FLOOR_1F, 1, 212.0f, 320.0f, 246.0f, 340.0f, 11, false };
-  w->stairs[1] = (StairGraphic){ FLOOR_1F, 3, 368.0f, 320.0f, 405.0f, 340.0f, 12, false };
-  w->stairs[2] = (StairGraphic){ FLOOR_1F, 7, 596.0f, 21.0f, 626.0f, 36.0f, 12, true };
-  w->stairs[3] = (StairGraphic){ FLOOR_B1, 11, 590.0f, 21.0f, 626.0f, 36.0f, 13, false };
+  w->stairs[0] = (StairGraphic){ FLOOR_1F, 1, 212.0f, 320.0f, 246.0f, 340.0f, 11, false, 1 };
+  w->stairs[1] = (StairGraphic){ FLOOR_1F, 3, 368.0f, 320.0f, 405.0f, 340.0f, 12, false, -1 };
+  w->stairs[2] = (StairGraphic){ FLOOR_1F, 7, 596.0f, 21.0f, 626.0f, 36.0f, 12, true, -1 };
+  w->stairs[3] = (StairGraphic){ FLOOR_B1, 11, 590.0f, 21.0f, 626.0f, 36.0f, 13, false, 0 };
 
   /* Extra interior walls: East Yard fence divider */
   w->extra_walls[0] = (ExtraWall){ FLOOR_1F, 3, { 506.0f, 320.0f, 506.0f, 336.0f, 0 } };

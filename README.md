@@ -59,7 +59,7 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 | `Q` / `E` | Cycle tabs `Map <-> Items <-> Files` |
 | `O` | Open Files UI |
 | Mouse wheel / `Z` / `X` | Zoom map in/out (`1.4x` .. `6.0x`, default `3.6x`) |
-| Left / middle / right mouse drag | Pan camera; the on-map circle reticle is the mouse cursor |
+| Left-click drag | Pan camera; the on-map circle reticle is the mouse cursor |
 | `R` | Reset zoom / pan and snap the reticle back onto Claire |
 | `[` / `]` or `PageUp` / `PageDown` | Inspect other discovered floor (`1F` / `B1`) |
 | `Esc` / `Backspace` | Close menu/modal, cancel, or toggle Pause |
@@ -75,11 +75,12 @@ count, and save count.
 On the map the OS pointer is hidden and the RE2R crosshair + circle reticle
 acts as the cursor: it starts locked to Claire (the OS pointer is warped to her
 screen position on startup and on `R`), then tracks the absolute OS pointer 1:1
-once you move the mouse. Dragging any mouse button pans the map together with
-the reticle. Hovering the free reticle within 18 px of a revealed item, door,
-Item Box, or Typewriter shows a compact hover label. Stair transitions shift
-the camera by the same displacement as Claire so her screen position never
-jumps between floors.
+once you move the mouse. Left-click drag pans the map together with the
+reticle. Hovering the free reticle within 18 px of a revealed item, door, Item
+Box, or Typewriter shows a compact hover label. Stair transitions shift the
+camera by the same displacement as Claire so her screen position never jumps
+between floors. Starting to move from rest automatically resets zoom, pan, and
+the reticle back onto Claire if the view had been changed.
 
 ## Input script format
 

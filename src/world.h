@@ -173,6 +173,7 @@ typedef struct StairGraphic {
   float x0, y0, x1, y1;
   int lines;
   bool handrail;
+  int fade_dir; /* +1 fades toward east, -1 toward west, 0 subtle east fade */
 } StairGraphic;
 
 typedef struct ExtraWall {
