@@ -93,6 +93,8 @@ typedef struct Game {
   float zoom, zoom_target;
   float cam_x, cam_y;
   float pan_x, pan_y;
+  bool cursor_on_player;
+  float cursor_x, cursor_y;
 
   /* Floor transition indicator */
   float floor_flash_t;

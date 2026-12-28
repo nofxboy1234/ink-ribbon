@@ -1368,6 +1368,7 @@ static void draw_map_prompt_bar(float lw) {
   static const UiHint hints[] = {
     { "WASD", "Move" },
     { "Shift", "Run" },
+    { "Drag", "Pan" },
     { "F / Enter", "Interact" },
     { "Tab / I", "Items" },
     { "O", "Files" },
@@ -1375,7 +1376,7 @@ static void draw_map_prompt_bar(float lw) {
     { "R", "Reset View" },
     { "Esc", "Pause" }
   };
-  draw_hints_centered(hints, 8, lw * 0.5f, 1046.0f, 26.0f, F_SEMI_13,
+  draw_hints_centered(hints, 9, lw * 0.5f, 1046.0f, 26.0f, F_SEMI_13,
                       F_REG_18, 18.0f, 1.0f);
 }
 
@@ -1439,6 +1440,105 @@ static void draw_map_hud(const Game *g, const MapView *m) {
   draw_map_prompt_bar(lw);
 }
 
+static void draw_cursor_reticle(const Game *g, float lw, float lh) {
+  float cx = ir_clampf(g->cursor_x, 0.0f, lw);
+  float cy = ir_clampf(g->cursor_y, 0.0f, lh);
+  r_rect(0.0f, cy - 0.5f, lw, 1.0f, ir_hex(0xffffff, 0.22f));
+  r_rect(cx - 0.5f, 0.0f, 1.0f, lh, ir_hex(0xffffff, 0.22f));
+  r_ring(cx, cy, 14.0f, 1.3f, ir_hex(0xcccccc, 0.5f));
+}
+
+static const char *door_hover_label(const Door *d) {
+  if (d->state == DOOR_LOCKED) return "Locked Door";
+  if (d->state == DOOR_UNLOCKED) return "Unlocked Door";
+  return "Door";
+}
+
+static void draw_hover_tooltip(const Game *g, const MapView *m) {
+  if (g->screen != SCR_MAP || g->cursor_on_player) {
+    return;
+  }
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+  float best_d2 = 18.0f * 18.0f + 0.001f;
+  const char *label = NULL;
+  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    const WorldItem *it = &w->items[i];
+    if (it->collected || it->floor != vf) continue;
+    const Room *r = &w->rooms[it->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float dx = g->cursor_x - mv_sx(m, it->x);
+    float dy = g->cursor_y - mv_sy(m, it->y);
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      const ItemDef *d = item_def(it->item);
+      if (d) label = d->name;
+    }
+  }
+  for (int i = 0; i < FACILITY_COUNT; i++) {
+    const Facility *fac = &w->facilities[i];
+    if (fac->floor != vf) continue;
+    const Room *r = &w->rooms[fac->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float dx = g->cursor_x - mv_sx(m, fac->x);
+    float dy = g->cursor_y - mv_sy(m, fac->y);
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      label = fac->type == FAC_ITEMBOX ? "Item Box" : "Typewriter";
+    }
+  }
+  for (int i = 0; i < DOOR_COUNT; i++) {
+    const Door *d = &w->doors[i];
+    if (d->floor != vf) continue;
+    float ra = w->rooms[d->room_a].revealed
+                   ? ir_smoothstep(0.0f, 1.0f, w->rooms[d->room_a].reveal)
+                   : 0.0f;
+    float rb = 0.0f;
+    if (d->room_b >= 0 && w->rooms[d->room_b].revealed) {
+      rb = ir_smoothstep(0.0f, 1.0f, w->rooms[d->room_b].reveal);
+    }
+    float a = ra > rb ? ra : rb;
+    if (d->id == 4) {
+      a = w->rooms[6].revealed
+              ? ir_smoothstep(0.0f, 1.0f, w->rooms[6].reveal)
+              : 0.0f;
+    }
+    if (a <= 0.01f) continue;
+    float dx = g->cursor_x - mv_sx(m, d->x);
+    float dy = g->cursor_y - mv_sy(m, d->y);
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      label = door_hover_label(d);
+    }
+  }
+  if (!label) {
+    return;
+  }
+  const FontId f = F_REG_17;
+  float tw = r_text_width(f, label);
+  float bw = tw + 24.0f;
+  float bh = 30.0f;
+  float bx = g->cursor_x + 22.0f;
+  float by = g->cursor_y + 14.0f;
+  if (bx + bw > m->lw - 24.0f) {
+    bx = g->cursor_x - 22.0f - bw;
+  }
+  if (by + bh > m->lh - 118.0f) {
+    by = g->cursor_y - 14.0f - bh;
+  }
+  bx = ir_clampf(bx, 20.0f, m->lw - 20.0f - bw);
+  by = ir_clampf(by, 60.0f, m->lh - 120.0f - bh);
+  r_round_rect(bx - 2.0f, by - 2.0f, bw + 4.0f, bh + 4.0f, 3.0f,
+               ir_rgb(0.0f, 0.0f, 0.0f, 0.35f));
+  r_round_rect(bx, by, bw, bh, 2.0f, HXA(0x0b0b0d, 0.90f));
+  r_round_rect_outline(bx, by, bw, bh, 2.0f, 1.2f, HXA(0xcfcfcb, 0.85f));
+  r_text(f, bx + 12.0f, by + (bh - r_font_line_height(f)) * 0.5f,
+         HX(0xf0f0ee), label);
+}
+
 static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   MapView m;
   m.z = g->zoom;
@@ -1494,15 +1594,6 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     draw_map_door(g, &m, &w->doors[i]);
   }
 
-  /* Reticle at Claire */
-  if (vf == g->player_floor) {
-    float psx = mv_sx(&m, g->px);
-    float psy = mv_sy(&m, g->py);
-    r_rect(0.0f, psy - 0.5f, lw, 1.0f, ir_hex(0xffffff, 0.22f));
-    r_rect(psx - 0.5f, 0.0f, 1.0f, lh, ir_hex(0xffffff, 0.22f));
-    r_ring(psx, psy, 14.0f, 1.3f, ir_hex(0xcccccc, 0.5f));
-  }
-
   /* Items */
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
     const WorldItem *it = &w->items[i];
@@ -1537,6 +1628,10 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     }
   }
 
+  if (show_hud && g->cursor_on_player) {
+    draw_cursor_reticle(g, lw, lh);
+  }
+
   /* Player arrow */
   if (vf == g->player_floor) {
     draw_player_arrow(g, &m);
@@ -1548,6 +1643,10 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
                   ir_hex(0x040405, 0.0f));
     r_rect_grad_v(0.0f, lh - 115.0f, lw, 115.0f, ir_hex(0x040405, 0.0f),
                   ir_hex(0x040405, 0.94f));
+    if (!g->cursor_on_player) {
+      draw_cursor_reticle(g, lw, lh);
+    }
+    draw_hover_tooltip(g, &m);
     draw_map_hud(g, &m);
   }
 }

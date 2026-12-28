@@ -11,9 +11,13 @@
 #define PLAYER_RADIUS 2.4f
 #define WALK_SPEED 22.0f
 #define RUN_SPEED 46.0f
+#define RUN_TURN_RATE 7.2f
+#define WALK_TURN_RATE 9.2f
 #define DEFAULT_ZOOM 3.6f
 #define MIN_ZOOM 1.4f
 #define MAX_ZOOM 6.0f
+#define PAN_LIMIT_X 2600.0f
+#define PAN_LIMIT_Y 1800.0f
 
 #define ITEM_RANGE 12.0f
 #define FILE_RANGE 12.0f
@@ -677,6 +681,10 @@ static void compute_near(Game *g) {
 /* ------------------------------------------------------------------ */
 
 static void teleport_player(Game *g, FloorId to, float x, float y) {
+  /* Shift the camera by the exact same displacement as Claire so her screen
+   * position is unchanged across the floor swap (zero camera jump). */
+  float dx = x - g->px;
+  float dy = y - g->py;
   g->floor_flash_from = g->player_floor;
   g->floor_flash_to = to;
   g->floor_flash_t = 1.0f;
@@ -684,6 +692,8 @@ static void teleport_player(Game *g, FloorId to, float x, float y) {
   g->view_floor = to;
   g->px = x;
   g->py = y;
+  g->cam_x += dx;
+  g->cam_y += dy;
   if (to == FLOOR_B1) {
     g->b1_discovered = true;
   }
@@ -846,6 +856,47 @@ static bool handle_tab_hotkeys(Game *g, const Input *in) {
   return false;
 }
 
+static void map_logical_size(float *lw, float *lh) {
+  int w = sapp_width();
+  int h = sapp_height();
+  *lh = 1080.0f;
+  *lw = (h > 0) ? (float)w * 1080.0f / (float)h : 1920.0f;
+}
+
+/* Map cursor + drag panning. The cursor is locked to Claire until the mouse
+ * moves, then becomes a free screen-space reticle; dragging pans both the map
+ * and the reticle by the same delta so the grabbed point stays under it. */
+static void update_map_pointer(Game *g, const Input *in) {
+  if (g->screen != SCR_MAP) {
+    return;
+  }
+  float lw = 1920.0f, lh = 1080.0f;
+  map_logical_size(&lw, &lh);
+  float psx = lw * 0.5f + g->pan_x + (g->px - g->cam_x) * g->zoom;
+  float psy = lh * 0.5f + g->pan_y + (g->py - g->cam_y) * g->zoom;
+  if (g->cursor_on_player) {
+    g->cursor_x = ir_clampf(psx, 0.0f, lw);
+    g->cursor_y = ir_clampf(psy, 0.0f, lh);
+  }
+  float mdx = in->mouse_dx;
+  float mdy = in->mouse_dy;
+  if (fabsf(mdx) > 0.001f || fabsf(mdy) > 0.001f) {
+    if (g->cursor_on_player) {
+      /* Start relative motion from Claire's current screen position instead of
+       * jumping to where the hidden OS pointer happened to be. */
+      g->cursor_x = psx;
+      g->cursor_y = psy;
+      g->cursor_on_player = false;
+    }
+    g->cursor_x = ir_clampf(g->cursor_x + mdx, 0.0f, lw);
+    g->cursor_y = ir_clampf(g->cursor_y + mdy, 0.0f, lh);
+    if (in->mouse_down[0] || in->mouse_down[1] || in->mouse_down[2]) {
+      g->pan_x = ir_clampf(g->pan_x + mdx, -PAN_LIMIT_X, PAN_LIMIT_X);
+      g->pan_y = ir_clampf(g->pan_y + mdy, -PAN_LIMIT_Y, PAN_LIMIT_Y);
+    }
+  }
+}
+
 /* Gently funnel Claire toward the centre of a passable doorway when she is
  * pushing perpendicular into its jamb. This removes corner snagging without
  * changing the collision shape of the walls. */
@@ -920,11 +971,29 @@ static void update_map(Game *g, const Input *in, float dt) {
     ix /= len;
     iy /= len;
     float speed = g->run_latched ? RUN_SPEED : WALK_SPEED;
+    /* Weighted turning circle: face the requested heading at a bounded angular
+     * rate with an ease-out settle, then travel along the current heading. */
+    float target = atan2f(iy, ix);
+    float diff = target - g->facing;
+    while (diff > (float)M_PI) diff -= 2.0f * (float)M_PI;
+    while (diff < -(float)M_PI) diff += 2.0f * (float)M_PI;
+    float turn_rate = g->run_latched ? RUN_TURN_RATE : WALK_TURN_RATE;
+    float max_turn = turn_rate * dt;
+    float turn_step = diff * (1.0f - expf(-turn_rate * dt));
+    if (turn_step > max_turn) turn_step = max_turn;
+    if (turn_step < -max_turn) turn_step = -max_turn;
+    g->facing += turn_step;
+    while (g->facing > (float)M_PI) g->facing -= 2.0f * (float)M_PI;
+    while (g->facing < -(float)M_PI) g->facing += 2.0f * (float)M_PI;
+    float turn_scale = 0.55f + 0.45f * fmaxf(0.0f, cosf(diff));
+    float move_x = cosf(g->facing);
+    float move_y = sinf(g->facing);
+    float move_speed = speed * turn_scale;
     WallSeg walls[MAX_FLOOR_WALLS];
     int nwalls = world_build_collision(&g->world, g->player_floor,
                                        g->world.doors, walls, MAX_FLOOR_WALLS);
-    float total_x = ix * speed * dt;
-    float total_y = iy * speed * dt;
+    float total_x = move_x * move_speed * dt;
+    float total_y = move_y * move_speed * dt;
     /* Sub-step so a frame displacement never exceeds 1.0 unit. This keeps
      * thin-wall collision and staircase thresholds solid on frame spikes. */
     float max_axis = fmaxf(fabsf(total_x), fabsf(total_y));
@@ -945,18 +1014,13 @@ static void update_map(Game *g, const Input *in, float dt) {
                        fabsf(moved_x) < fabsf(sub_x) * 0.35f;
       bool blocked_y = fabsf(sub_y) > 0.01f &&
                        fabsf(moved_y) < fabsf(sub_y) * 0.35f;
-      doorway_corner_assist(g, walls, nwalls, ix, iy, blocked_x, blocked_y,
+      doorway_corner_assist(g, walls, nwalls, move_x, move_y, blocked_x, blocked_y,
                             sub_dt);
-      check_stairs(g, prev_x, g->px, ix);
+      check_stairs(g, prev_x, g->px, move_x);
       if (g->player_floor != floor_before) {
         break;
       }
     }
-    float target = atan2f(iy, ix);
-    float diff = target - g->facing;
-    while (diff > (float)M_PI) diff -= 2.0f * (float)M_PI;
-    while (diff < -(float)M_PI) diff += 2.0f * (float)M_PI;
-    g->facing += diff * ir_clampf(dt * 14.0f, 0.0f, 1.0f);
   } else {
     /* Stopping always disarms the run latch: next movement starts walking. */
     g->run_latched = false;
@@ -973,15 +1037,12 @@ static void update_map(Game *g, const Input *in, float dt) {
   }
   g->zoom_target = ir_clampf(g->zoom_target, MIN_ZOOM, MAX_ZOOM);
 
-  if ((in->mouse_down[1] || in->mouse_down[2]) && (in->mouse_dx != 0.0f || in->mouse_dy != 0.0f)) {
-    g->pan_x = ir_clampf(g->pan_x + in->mouse_dx, -1600.0f, 1600.0f);
-    g->pan_y = ir_clampf(g->pan_y + in->mouse_dy, -1200.0f, 1200.0f);
-  }
   if (kp(in, SAPP_KEYCODE_R)) {
     g->zoom = DEFAULT_ZOOM;
     g->zoom_target = DEFAULT_ZOOM;
     g->pan_x = 0.0f;
     g->pan_y = 0.0f;
+    g->cursor_on_player = true;
   }
 
   if (g->b1_discovered) {
@@ -1494,6 +1555,13 @@ void game_init(Game *g) {
   g->cam_y = g->py;
   g->pan_x = 0.0f;
   g->pan_y = 0.0f;
+  {
+    float lw = 1920.0f, lh = 1080.0f;
+    map_logical_size(&lw, &lh);
+    g->cursor_on_player = true;
+    g->cursor_x = lw * 0.5f;
+    g->cursor_y = lh * 0.5f;
+  }
 
   for (int i = 0; i < INV_SLOTS; i++) {
     inv_clear_slot(&g->inv[i]);
@@ -1620,6 +1688,7 @@ void game_update(Game *g, const Input *in, float dt) {
   update_doors(g, 0.0f);
   update_rooms(g, dt);
   update_camera(g, dt);
+  update_map_pointer(g, in);
   compute_near(g);
 }
 

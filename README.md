@@ -52,15 +52,15 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 
 | Input | Action |
 | --- | --- |
-| `WASD` / Arrow keys | Move Claire (8-directional, wall sliding) |
+| `WASD` / Arrow keys | Move Claire (8-directional, wall sliding, weighted smooth turning) |
 | `Shift` | Run latch: while moving, tap or hold either Shift to run (`46 u/s`); stays running after release until movement stops (walk is `22 u/s`) |
 | `F` / `Enter` / `Space` | Interact / confirm |
 | `Tab` / `I` | Toggle Items UI (Tab also closes Files/Items to map) |
 | `Q` / `E` | Cycle tabs `Map <-> Items <-> Files` |
 | `O` | Open Files UI |
 | Mouse wheel / `Z` / `X` | Zoom map in/out (`1.4x` .. `6.0x`, default `3.6x`) |
-| Right / middle mouse drag | Pan camera |
-| `R` | Reset zoom / pan |
+| Left / middle / right mouse drag | Pan camera; the on-map circle reticle is the mouse cursor |
+| `R` | Reset zoom / pan and snap the reticle back onto Claire |
 | `[` / `]` or `PageUp` / `PageDown` | Inspect other discovered floor (`1F` / `B1`) |
 | `Esc` / `Backspace` | Close menu/modal, cancel, or toggle Pause |
 | Mouse / arrows | Menu navigation |
@@ -69,7 +69,16 @@ Walking with movement keys always snaps the view back to Claire's floor.
 Leaving the map screen (Items, Files, Item Box, Pickup, Use-Item, Save, Pause)
 or stopping movement resets the run latch, so the next movement starts at walk
 speed. The `--trace` JSONL snapshots include `"running":true/false` alongside
-position, floor, room, facing, screen, inventory count, and save count.
+position, floor, room, facing, camera/pan/cursor state, screen, inventory
+count, and save count.
+
+On the map the OS pointer is hidden and the RE2R crosshair + circle reticle
+acts as the cursor: it starts locked to Claire, follows relative mouse motion
+once you move the mouse, and dragging any mouse button pans the map together
+with the reticle. Hovering the free reticle within 18 px of a revealed item,
+door, Item Box, or Typewriter shows a compact hover label. Stair transitions
+shift the camera by the same displacement as Claire so her screen position
+never jumps between floors.
 
 ## Input script format
 
@@ -93,7 +102,9 @@ the exact rendered OpenGL framebuffer as a binary P6 `.ppm` file.
 `hold <keys> <sec>` holds keys for a fixed time, `press <keys>` emits one
 tap, and `down <keys>` / `up <keys>` hold and release keys independently
 (handy for overlapping inputs such as latching a run with Shift and then
-releasing Shift while still holding a direction).
+releasing Shift while still holding a direction). `mouse_move <dx> <dy>`
+moves the map reticle by a relative delta and `mouse_drag <dx> <dy>` does the
+same with the left button held for one frame to pan the map.
 
 ## Source layout
 

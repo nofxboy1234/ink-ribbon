@@ -48,6 +48,11 @@ static float s_raw_mouse_y = 0.0f;
 static float s_raw_mouse_dx = 0.0f;
 static float s_raw_mouse_dy = 0.0f;
 static float s_wheel_accum = 0.0f;
+static float s_inject_mouse_dx = 0.0f;
+static float s_inject_mouse_dy = 0.0f;
+static bool s_inject_mouse_drag = false;
+static bool s_window_focused = true;
+static bool s_mouse_visible = true;
 
 /* ------------------------------------------------------------------ */
 /* Script playback                                                     */
@@ -61,6 +66,8 @@ typedef enum ScriptCmdType {
   CMD_SCREENSHOT,
   CMD_DOWN,
   CMD_UP,
+  CMD_MOUSE_MOVE,
+  CMD_MOUSE_DRAG,
   CMD_QUIT
 } ScriptCmdType;
 
@@ -70,6 +77,8 @@ typedef struct ScriptCmd {
   int nkeys;
   float dur;
   float zoom;
+  float mouse_dx;
+  float mouse_dy;
   char path[1024];
 } ScriptCmd;
 
@@ -263,6 +272,13 @@ static void load_script(const char *path) {
       c->nkeys = parse_key_combo(keytok, c->keys);
       c->type = (strcmp(cmd, "down") == 0) ? CMD_DOWN : CMD_UP;
       ok = c->nkeys > 0;
+    } else if (strcmp(cmd, "mouse_move") == 0 ||
+               strcmp(cmd, "mouse_drag") == 0) {
+      if (sscanf(p, "%f %f", &c->mouse_dx, &c->mouse_dy) == 2) {
+        c->type = (strcmp(cmd, "mouse_move") == 0) ? CMD_MOUSE_MOVE
+                                                   : CMD_MOUSE_DRAG;
+        ok = true;
+      }
     } else if (strcmp(cmd, "wait") == 0) {
       c->type = CMD_WAIT;
       c->dur = (float)atof(p);
@@ -384,6 +400,16 @@ static void script_step(void) {
         s_script_next_time = s_sim_time + 0.05;
         s_cmd_idx++;
         return;
+      case CMD_MOUSE_MOVE:
+      case CMD_MOUSE_DRAG:
+        s_inject_mouse_dx += c->mouse_dx;
+        s_inject_mouse_dy += c->mouse_dy;
+        if (c->type == CMD_MOUSE_DRAG) {
+          s_inject_mouse_drag = true;
+        }
+        s_script_next_time = s_sim_time + 0.05;
+        s_cmd_idx++;
+        return;
       case CMD_QUIT:
         s_script_quit = true;
         s_script_next_time = s_sim_time + 0.05;
@@ -431,10 +457,20 @@ static void build_input(Input *in) {
   in->mouse_y = s_raw_mouse_y / scale;
   in->mouse_dx = s_raw_mouse_dx / scale;
   in->mouse_dy = s_raw_mouse_dy / scale;
+  in->mouse_x += s_inject_mouse_dx;
+  in->mouse_y += s_inject_mouse_dy;
+  in->mouse_dx += s_inject_mouse_dx;
+  in->mouse_dy += s_inject_mouse_dy;
+  s_inject_mouse_dx = 0.0f;
+  s_inject_mouse_dy = 0.0f;
   s_raw_mouse_dx = 0.0f;
   s_raw_mouse_dy = 0.0f;
   for (int b = 0; b < 3; b++) {
     in->mouse_down[b] = s_real_mouse[b];
+  }
+  if (s_inject_mouse_drag) {
+    in->mouse_down[0] = true;
+    s_inject_mouse_drag = false;
   }
 }
 
@@ -464,13 +500,28 @@ static void trace_write_snapshot(void) {
   if (s_game.current_room >= 0 && s_game.current_room < ROOM_COUNT) {
     room = s_game.world.rooms[s_game.current_room].name;
   }
+  float lh = 1080.0f;
+  float lw = (sapp_height() > 0)
+                 ? (float)sapp_width() * 1080.0f / (float)sapp_height()
+                 : 1920.0f;
+  float psx = lw * 0.5f + s_game.pan_x +
+              (s_game.px - s_game.cam_x) * s_game.zoom;
+  float psy = lh * 0.5f + s_game.pan_y +
+              (s_game.py - s_game.cam_y) * s_game.zoom;
   fprintf(s_trace_file,
           "{\"t\":%.3f,\"x\":%.3f,\"y\":%.3f,\"floor\":\"%s\",\"room\":\"%s\","
-          "\"facing\":%.3f,\"running\":%s,\"screen\":\"%s\",\"inv_count\":%d,"
-          "\"saves\":%d}\n",
+          "\"facing\":%.3f,\"running\":%s,\"cam_x\":%.3f,\"cam_y\":%.3f,"
+          "\"pan_x\":%.3f,\"pan_y\":%.3f,\"psx\":%.3f,\"psy\":%.3f,"
+          "\"cursor_on_player\":%s,\"cursor_x\":%.3f,\"cursor_y\":%.3f,"
+          "\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d}\n",
           (double)s_game.time, (double)s_game.px, (double)s_game.py,
           s_game.player_floor == FLOOR_1F ? "1F" : "B1", room,
           (double)s_game.facing, s_game.run_latched ? "true" : "false",
+          (double)s_game.cam_x, (double)s_game.cam_y,
+          (double)s_game.pan_x, (double)s_game.pan_y,
+          (double)psx, (double)psy,
+          s_game.cursor_on_player ? "true" : "false",
+          (double)s_game.cursor_x, (double)s_game.cursor_y,
           screen_name(s_game.screen), s_game.inv_count,
           game_save_count(&s_game));
   fflush(s_trace_file);
@@ -523,6 +574,11 @@ static void app_init(void) {
   memset(s_script_press, 0, sizeof(s_script_press));
   memset(s_script_persist, 0, sizeof(s_script_persist));
   memset(s_real_mouse, 0, sizeof(s_real_mouse));
+  s_inject_mouse_dx = 0.0f;
+  s_inject_mouse_dy = 0.0f;
+  s_inject_mouse_drag = false;
+  s_window_focused = true;
+  s_mouse_visible = true;
   s_hold_count = 0;
   s_cmd_idx = 0;
   s_script_next_time = 0.0;
@@ -564,6 +620,14 @@ static void app_frame(void) {
   build_input(&in);
   game_update(&s_game, &in, dt);
   s_sim_time += (double)dt;
+
+  /* Hide the OS pointer on the map (the reticle is the cursor) and restore
+   * it on every overlay/menu screen or while the window is unfocused. */
+  bool want_mouse_visible = (s_game.screen != SCR_MAP) || !s_window_focused;
+  if (want_mouse_visible != s_mouse_visible) {
+    s_mouse_visible = want_mouse_visible;
+    sapp_show_mouse(s_mouse_visible);
+  }
 
   r_begin_frame(sapp_width(), sapp_height(), s_game.time, 1080.0f);
   ui_draw(&s_game, r_logical_w(), r_logical_h(), s_fps_ema);
@@ -636,7 +700,11 @@ static void app_event(const sapp_event *ev) {
     case SAPP_EVENTTYPE_MOUSE_SCROLL:
       s_wheel_accum += ev->scroll_y;
       break;
+    case SAPP_EVENTTYPE_FOCUSED:
+      s_window_focused = true;
+      break;
     case SAPP_EVENTTYPE_UNFOCUSED:
+      s_window_focused = false;
       memset(s_real_down, 0, sizeof(s_real_down));
       memset(s_real_mouse, 0, sizeof(s_real_mouse));
       break;
