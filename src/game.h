@@ -1,0 +1,162 @@
+#ifndef IR_GAME_H
+#define IR_GAME_H
+
+#include <stdbool.h>
+
+#include "sokol_app.h"
+#include "world.h"
+
+#define INV_SLOTS 8
+#define ITEM_BOX_MAX 24
+#define SAVE_SLOTS 8
+#define IR_KEY_COUNT 512
+#define TOAST_DURATION 2.2f
+
+typedef struct Input {
+  bool down[IR_KEY_COUNT];
+  bool pressed[IR_KEY_COUNT];
+  float wheel;
+  float mouse_x, mouse_y;
+  float mouse_dx, mouse_dy;
+  bool mouse_down[3];
+  bool mouse_pressed[3];
+  bool mouse_released[3];
+} Input;
+
+typedef enum Screen {
+  SCR_MAP = 0,
+  SCR_ITEMS,
+  SCR_FILES,
+  SCR_ITEMBOX,
+  SCR_USEITEM,
+  SCR_PICKUP,
+  SCR_SAVE,
+  SCR_PAUSE
+} Screen;
+
+typedef enum UseCtx {
+  USE_DOOR2 = 0,
+  USE_DOOR10 = 1,
+  USE_TYPEWRITER = 2
+} UseCtx;
+
+typedef enum NearKind {
+  NEAR_NONE = 0,
+  NEAR_ITEM,
+  NEAR_FILE,
+  NEAR_FACILITY,
+  NEAR_DOOR
+} NearKind;
+
+typedef enum ItemAction {
+  ACT_USE = 0,
+  ACT_EQUIP,
+  ACT_UNEQUIP,
+  ACT_EXAMINE,
+  ACT_COMBINE,
+  ACT_DISCARD
+} ItemAction;
+
+typedef struct ItemStack {
+  ItemId id;
+  int count;
+  bool equipped;
+  bool used;
+} ItemStack;
+
+typedef struct SaveSlot {
+  bool occupied;
+  int saves_count;
+  char story[32];
+  char mode[24];
+  char area[64];
+  char objective[64];
+  char date[16];
+  char time_str[8];
+} SaveSlot;
+
+typedef struct Game {
+  World world;
+  Screen screen;
+  float time;
+  float ui_fade;
+  bool request_quit;
+
+  /* Player */
+  float px, py;
+  float facing;
+  FloorId player_floor;
+  FloorId view_floor;
+  bool b1_discovered;
+  int current_room;
+  float zoom, zoom_target;
+  float cam_x, cam_y;
+  float pan_x, pan_y;
+
+  /* Floor transition indicator */
+  float floor_flash_t;
+  FloorId floor_flash_from;
+  FloorId floor_flash_to;
+
+  /* Inventory + item box */
+  ItemStack inv[INV_SLOTS];
+  int inv_count;
+  ItemStack box[ITEM_BOX_MAX];
+  int box_count;
+  float buff_timer;
+
+  /* Files */
+  bool file_acquired[MAX_WORLD_FILES];
+  bool file_unread[MAX_WORLD_FILES];
+  int files_sel;
+  int files_page;
+
+  /* Saves */
+  SaveSlot saves[SAVE_SLOTS];
+
+  /* UI state */
+  int active_tab; /* 0 map, 1 items, 2 files */
+  int items_sel;
+  bool action_open;
+  int action_sel;
+  bool combine_mode;
+  int combine_src;
+  bool confirm_discard;
+  int discard_choice; /* 0 = Yes, 1 = No */
+  float examine_t;
+  int box_side; /* 0 = inventory/store, 1 = box/take out */
+  int box_sel_inv;
+  int box_sel_row;
+  int box_scroll;
+  int use_ctx;
+  int use_sel;
+  int pickup_item;
+  int save_sel;
+  bool overwrite_modal;
+  int overwrite_choice; /* 0 = Yes, 1 = No */
+  float save_banner_t;
+  int pause_sel;
+  char toast[160];
+  float toast_t;
+
+  /* Proximity callout */
+  int near_kind;
+  int near_index;
+  float near_wx, near_wy;
+  char near_action[96];
+} Game;
+
+void game_init(Game *g);
+void game_update(Game *g, const Input *in, float dt);
+void game_set_zoom(Game *g, float zoom);
+
+int game_item_actions(const ItemStack *st, int actions[6]);
+bool game_item_discardable(const ItemStack *st);
+const char *game_action_name(int action);
+const char *game_action_hint(int action);
+int game_find_item_slot(const Game *g, ItemId id);
+bool game_combine_valid(const Game *g, int src, int dst);
+int game_inv_target_slot(const Game *g, ItemId id, int count);
+int game_save_count(const Game *g);
+
+#endif

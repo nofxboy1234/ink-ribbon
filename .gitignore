@@ -1,0 +1,12 @@
+# Build outputs
+ink-ribbon
+src/*.o
+src/*.d
+
+# Runtime save data and test artifacts
+saves.dat
+.test/
+.ref_frames/
+
+# Large local reference videos
+reference/*.mp4

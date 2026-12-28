@@ -1,0 +1,238 @@
+#ifndef IR_WORLD_H
+#define IR_WORLD_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define ROOM_COUNT 12
+#define DOOR_COUNT 12
+#define WORLD_ITEM_COUNT 14
+#define FACILITY_COUNT 3
+#define WORLD_FILE_COUNT 2
+#define STAIR_COUNT 4
+#define EXTRA_WALL_COUNT 2
+
+#define MAX_ROOM_RECTS 8
+#define MAX_ROOM_WALLS 48
+#define MAX_ROOM_ARCS 4
+#define MAX_FLOOR_WALLS 320
+#define MAX_WORLD_FILES 8
+
+static inline float ir_clampf(float v, float a, float b) {
+  return v < a ? a : (v > b ? b : v);
+}
+
+static inline float ir_minf(float a, float b) { return a < b ? a : b; }
+static inline float ir_maxf(float a, float b) { return a > b ? a : b; }
+
+static inline float ir_lerpf(float a, float b, float t) {
+  return a + (b - a) * t;
+}
+
+static inline float ir_smoothstep(float e0, float e1, float x) {
+  float t = ir_clampf((x - e0) / (e1 - e0), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+typedef enum FloorId {
+  FLOOR_1F = 0,
+  FLOOR_B1 = 1
+} FloorId;
+
+typedef enum DoorState {
+  DOOR_UNKNOWN = 0, /* white */
+  DOOR_LOCKED = 1,  /* red */
+  DOOR_UNLOCKED = 2 /* blue */
+} DoorState;
+
+typedef enum ItemId {
+  ITEM_NONE = -1,
+  ITEM_SLS60 = 0,
+  ITEM_INK_RIBBON,
+  ITEM_RED_HERB,
+  ITEM_BLUE_HERB,
+  ITEM_MIXED_HERB,
+  ITEM_CUTTING_TOOL,
+  ITEM_HAND_GRENADE,
+  ITEM_QUICKDRAW,
+  ITEM_COURTYARD_KEY,
+  ITEM_LC_AMMO,
+  ITEM_SAMURAI_EDGE,
+  ITEM_COMBAT_KNIFE,
+  ITEM_FLAME_ROUNDS,
+  ITEM_WOODEN_BOARDS,
+  ITEM_ELECTRICAL_PART,
+  ITEM_COUNT
+} ItemId;
+
+typedef enum ItemShape {
+  SHAPE_CROSS = 0,
+  SHAPE_HANDGUN,
+  SHAPE_DIAMOND,
+  SHAPE_TRIANGLE,
+  SHAPE_HEXAGON,
+  SHAPE_TRAPEZOID,
+  SHAPE_SQUARE
+} ItemShape;
+
+typedef enum FacilityType {
+  FAC_ITEMBOX = 0,
+  FAC_TYPEWRITER = 1
+} FacilityType;
+
+typedef struct Rect {
+  float x0, y0, x1, y1;
+} Rect;
+
+typedef struct WallSeg {
+  float x0, y0, x1, y1;
+  int8_t inward;
+} WallSeg;
+
+typedef struct ArcSeg {
+  float cx, cy, r;
+  float a0, a1; /* radians, +Y down */
+} ArcSeg;
+
+typedef struct Gap {
+  bool horiz; /* true: horizontal line y=pos, x in [a0,a1] */
+  float pos;
+  float a0, a1;
+} Gap;
+
+typedef struct Room {
+  int id;
+  const char *name;
+  const char *label;
+  float label_x, label_y;
+  FloorId floor;
+  bool initially_revealed;
+  int nrects;
+  Rect rects[MAX_ROOM_RECTS];
+  float bx0, by0, bx1, by1;
+  int nwalls;
+  WallSeg walls[MAX_ROOM_WALLS];
+  int nrender;
+  WallSeg render_walls[MAX_ROOM_WALLS];
+  int narcs;
+  ArcSeg arcs[MAX_ROOM_ARCS];
+  /* dynamic state */
+  bool revealed;
+  float reveal;
+  float search_mix; /* 1 = red searching, 0 = blue completed */
+} Room;
+
+typedef struct Door {
+  int id;
+  const char *name;
+  float x, y;
+  bool horizontal;
+  float width;
+  FloorId floor;
+  int room_a;
+  int room_b;
+  DoorState state;
+  float reveal_radius;
+  bool auto_unlock;
+  ItemId required_item;
+  bool has_gap;
+  Gap gaps[2];
+  int ngaps;
+  float anim;
+  bool passable;
+} Door;
+
+typedef struct WorldItem {
+  int id;
+  ItemId item;
+  int count;
+  float x, y;
+  FloorId floor;
+  int room_id;
+  bool collected;
+} WorldItem;
+
+typedef struct Facility {
+  FacilityType type;
+  float x, y;
+  FloorId floor;
+  int room_id;
+} Facility;
+
+typedef struct WorldFile {
+  int file_id;
+  float x, y;
+  FloorId floor;
+  int room_id;
+  bool collected;
+} WorldFile;
+
+typedef struct StairGraphic {
+  FloorId floor;
+  int room_id;
+  float x0, y0, x1, y1;
+  int lines;
+  bool handrail;
+} StairGraphic;
+
+typedef struct ExtraWall {
+  FloorId floor;
+  int room_id; /* visibility + reveal alpha */
+  WallSeg seg;
+} ExtraWall;
+
+typedef struct ItemDef {
+  const char *name;
+  const char *category;
+  const char *desc;
+  ItemShape shape;
+  uint32_t color;
+  uint32_t color2; /* optional second color (mixed herb), 0 if none */
+  bool weapon;     /* can be equipped */
+  bool handgun;
+  bool usable;     /* can be used from inventory */
+  int capacity;    /* loaded-ammo capacity for handguns */
+  bool stackable;
+  bool show_count;
+  bool can_combine;
+} ItemDef;
+
+typedef struct FileDef {
+  const char *title;
+  const char *location;
+  const char *body;
+} FileDef;
+
+typedef struct World {
+  Room rooms[ROOM_COUNT];
+  Door doors[DOOR_COUNT];
+  WorldItem items[WORLD_ITEM_COUNT];
+  Facility facilities[FACILITY_COUNT];
+  WorldFile world_files[WORLD_FILE_COUNT];
+  StairGraphic stairs[STAIR_COUNT];
+  ExtraWall extra_walls[EXTRA_WALL_COUNT];
+} World;
+
+/* Item metadata */
+const ItemDef *item_def(ItemId id);
+
+/* File metadata (id 0 = starter note, 1 = Scrap of Paper, 2 = Watchman's Diary) */
+const FileDef *file_def(int id);
+int file_def_count(void);
+
+/* World setup */
+void world_init(World *w);
+
+/* Collision helpers */
+int world_room_at(const World *w, FloorId floor, float x, float y);
+bool world_in_walkable(const World *w, FloorId floor, float x, float y);
+int world_build_collision(const World *w, FloorId floor, const Door *doors,
+                          WallSeg *out, int max_walls);
+bool world_circle_valid(const World *w, FloorId floor, float x, float y,
+                        float radius, const WallSeg *walls, int nwalls);
+bool world_move_circle(const World *w, FloorId floor, float *x, float *y,
+                       float dx, float dy, float radius, const WallSeg *walls,
+                       int nwalls, float *out_moved_x, float *out_moved_y);
+int world_room_uncollected(const World *w, int room_id);
+
+#endif

@@ -1,0 +1,2218 @@
+#include "ui.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "renderer.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define GRID_X 1228.0f
+#define GRID_Y 224.0f
+#define SLOT_SZ 86.0f
+#define SLOT_GAP 12.0f
+#define DESC_X 1228.0f
+#define DESC_Y 452.0f
+#define DESC_W 420.0f
+#define QUICK_CX 945.0f
+#define QUICK_CY 432.0f
+
+#define FILE_WRAP_MAX 300
+#define FILE_LINE_LEN 192
+#define FILE_LINES_PER_PAGE 18
+#define FILE_VIEW_W 1060.0f
+
+#define HX(rgb) ir_hex((rgb), 1.0f)
+#define HXA(rgb, a) ir_hex((rgb), (a))
+
+/* ------------------------------------------------------------------ */
+/* File text wrapping                                                  */
+/* ------------------------------------------------------------------ */
+
+static char s_wrap_lines[FILE_WRAP_MAX][FILE_LINE_LEN];
+
+static int wrap_file_body(int file_id) {
+  const FileDef *fd = file_def(file_id);
+  if (!fd) {
+    return 0;
+  }
+  const char *p = fd->body;
+  int n = 0;
+  char cur[FILE_LINE_LEN];
+  int cur_len = 0;
+  cur[0] = '\0';
+  while (*p && n < FILE_WRAP_MAX) {
+    if (*p == '\n') {
+      cur[cur_len] = '\0';
+      snprintf(s_wrap_lines[n], FILE_LINE_LEN, "%s", cur);
+      n++;
+      cur_len = 0;
+      cur[0] = '\0';
+      p++;
+      continue;
+    }
+    const char *w0 = p;
+    while (*p && *p != ' ' && *p != '\n') {
+      p++;
+    }
+    int wl = (int)(p - w0);
+    if (wl > FILE_LINE_LEN - 2) {
+      wl = FILE_LINE_LEN - 2;
+    }
+    char word[FILE_LINE_LEN];
+    memcpy(word, w0, (size_t)wl);
+    word[wl] = '\0';
+    int extra = (cur_len > 0 ? 1 : 0) + wl;
+    if (cur_len + extra < FILE_LINE_LEN - 1) {
+      if (cur_len > 0) {
+        cur[cur_len++] = ' ';
+      }
+      memcpy(cur + cur_len, word, (size_t)wl);
+      cur_len += wl;
+      cur[cur_len] = '\0';
+      if (r_text_width(F_REG_20, cur) > FILE_VIEW_W && cur_len > wl) {
+        int cut = cur_len - wl - 1;
+        if (cut < 0) cut = 0;
+        cur[cut] = '\0';
+        snprintf(s_wrap_lines[n], FILE_LINE_LEN, "%s", cur);
+        n++;
+        if (n >= FILE_WRAP_MAX) {
+          break;
+        }
+        memcpy(cur, word, (size_t)wl);
+        cur_len = wl;
+        cur[wl] = '\0';
+      }
+    } else {
+      if (cur_len > 0) {
+        snprintf(s_wrap_lines[n], FILE_LINE_LEN, "%s", cur);
+        n++;
+        if (n >= FILE_WRAP_MAX) {
+          break;
+        }
+      }
+      memcpy(cur, word, (size_t)wl);
+      cur_len = wl;
+      cur[wl] = '\0';
+    }
+    if (*p == ' ') {
+      p++;
+    }
+  }
+  if (cur_len > 0 && n < FILE_WRAP_MAX) {
+    snprintf(s_wrap_lines[n], FILE_LINE_LEN, "%s", cur);
+    n++;
+  }
+  return n;
+}
+
+int ui_file_page_count(int file_id) {
+  int n = wrap_file_body(file_id);
+  int pages = (n + FILE_LINES_PER_PAGE - 1) / FILE_LINES_PER_PAGE;
+  return pages < 1 ? 1 : pages;
+}
+
+/* ------------------------------------------------------------------ */
+/* Item shapes                                                         */
+/* ------------------------------------------------------------------ */
+
+static void xform_poly(const float *in, int n, float cx, float cy, float sx,
+                       float sy, float scale, float *out) {
+  for (int i = 0; i < n; i++) {
+    out[i * 2] = cx + in[i * 2] * sx * scale;
+    out[i * 2 + 1] = cy + in[i * 2 + 1] * sy * scale;
+  }
+}
+
+static void draw_radial_glow(float cx, float cy, float radius, uint32_t color,
+                             float strength, int steps) {
+  if (steps < 1) steps = 1;
+  for (int i = steps - 1; i >= 0; i--) {
+    float r = radius * (float)(i + 1) / (float)steps;
+    r_circle(cx, cy, r, ir_hex(color, strength / (float)steps));
+  }
+}
+
+static void draw_shape_impl(ItemShape shape, uint32_t color, uint32_t color2,
+                            float cx, float cy, float size, float alpha) {
+  static const float cross_poly[] = {
+    -0.34f, -1.0f, 0.34f, -1.0f, 0.34f, -0.34f, 1.0f, -0.34f,
+    1.0f, 0.34f, 0.34f, 0.34f, 0.34f, 1.0f, -0.34f, 1.0f,
+    -0.34f, 0.34f, -1.0f, 0.34f, -1.0f, -0.34f, -0.34f, -0.34f
+  };
+  static const float handgun_poly[] = {
+    -1.0f, -0.54f, 0.42f, -0.54f, 1.0f, 0.0f, 0.42f, 0.54f, -1.0f, 0.54f
+  };
+  static const float diamond_poly[] = {
+    0.0f, -1.0f, 0.72f, 0.0f, 0.0f, 1.0f, -0.72f, 0.0f
+  };
+  static const float tri_poly[] = {
+    0.0f, -1.0f, 0.90f, 0.78f, -0.90f, 0.78f
+  };
+  static const float hex_poly[] = {
+    0.0f, -1.0f, 0.866f, -0.5f, 0.866f, 0.5f,
+    0.0f, 1.0f, -0.866f, 0.5f, -0.866f, -0.5f
+  };
+  static const float trap_poly[] = {
+    -0.66f, -1.0f, 0.66f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f
+  };
+  static const float square_poly[] = {
+    -0.82f, -0.82f, 0.82f, -0.82f, 0.82f, 0.82f, -0.82f, 0.82f
+  };
+
+  const float *base = cross_poly;
+  int n = 12;
+  float sx = size * 0.5f;
+  float sy = size * 0.5f;
+  switch (shape) {
+    case SHAPE_CROSS:
+      base = cross_poly; n = 12; break;
+    case SHAPE_HANDGUN:
+      base = handgun_poly; n = 5; sx = size * 0.54f; sy = size * 0.54f; break;
+    case SHAPE_DIAMOND:
+      base = diamond_poly; n = 4; break;
+    case SHAPE_TRIANGLE:
+      base = tri_poly; n = 3; break;
+    case SHAPE_HEXAGON:
+      base = hex_poly; n = 6; break;
+    case SHAPE_TRAPEZOID:
+      base = trap_poly; n = 4; break;
+    case SHAPE_SQUARE:
+      base = square_poly; n = 4; break;
+    default:
+      break;
+  }
+  if (shape == SHAPE_HANDGUN) {
+    sx = size * 0.52f;
+    sy = size * 0.52f;
+  } else {
+    sx = size * 0.5f * (shape == SHAPE_DIAMOND ? 1.05f : 1.0f);
+    sy = size * 0.5f * (shape == SHAPE_TRIANGLE ? 0.96f : 1.0f);
+  }
+
+  float pts[24];
+  /* Dark outline */
+  xform_poly(base, n, cx, cy, sx, sy, 1.16f, pts);
+  r_poly_fan(pts, n, cx, cy, ir_rgb(0.026f, 0.029f, 0.032f, 0.95f * alpha));
+  /* Main fill */
+  xform_poly(base, n, cx, cy, sx, sy, 1.0f, pts);
+  if (shape == SHAPE_CROSS && color2 != 0) {
+    IrColor cols[24];
+    for (int i = 0; i < n; i++) {
+      cols[i] = (pts[i * 2] < cx) ? ir_hex(color, alpha) : ir_hex(color2, alpha);
+    }
+    r_poly_fan_col(pts, cols, n, cx, cy, ir_hex(0x8b4bc9, alpha));
+  } else {
+    r_poly_fan(pts, n, cx, cy, ir_hex(color, alpha));
+  }
+  /* Inner highlight / bevel */
+  xform_poly(base, n, cx, cy, sx, sy, 0.52f, pts);
+  r_poly_fan(pts, n, cx, cy, ir_rgb(1.0f, 1.0f, 1.0f, 0.15f * alpha));
+  /* Small specular notch near top-left for a refined bevel */
+  if (n >= 4) {
+    float hx[24];
+    xform_poly(base, n, cx - sx * 0.10f, cy - sy * 0.12f, sx, sy, 0.30f, hx);
+    r_poly_fan(hx, n, cx - sx * 0.10f, cy - sy * 0.12f,
+               ir_rgb(1.0f, 1.0f, 1.0f, 0.10f * alpha));
+  }
+}
+
+static void draw_item_shape(ItemId id, float cx, float cy, float size,
+                            float alpha, bool glow) {
+  const ItemDef *d = item_def(id);
+  if (!d) {
+    return;
+  }
+  if (glow) {
+    draw_radial_glow(cx, cy, size * 1.05f, d->color, 0.20f * alpha, 6);
+  }
+  draw_shape_impl(d->shape, d->color, d->color2, cx, cy, size, alpha);
+}
+
+static void draw_check(float cx, float cy, float s, float alpha) {
+  IrColor glow = ir_hex(0xc82828, 0.22f * alpha);
+  r_line(cx - 7.0f * s, cy, cx - 2.0f * s, cy + 5.0f * s, 5.0f * s, glow);
+  r_line(cx - 2.0f * s, cy + 5.0f * s, cx + 7.0f * s, cy - 5.5f * s, 5.0f * s, glow);
+  IrColor col = ir_hex(0xc82828, alpha);
+  r_circle(cx - 7.0f * s, cy, 1.6f * s, col);
+  r_circle(cx - 2.0f * s, cy + 5.0f * s, 1.6f * s, col);
+  r_circle(cx + 7.0f * s, cy - 5.5f * s, 1.6f * s, col);
+  r_line(cx - 7.0f * s, cy, cx - 2.0f * s, cy + 5.0f * s, 2.6f * s, col);
+  r_line(cx - 2.0f * s, cy + 5.0f * s, cx + 7.0f * s, cy - 5.5f * s, 2.6f * s, col);
+}
+
+/* ------------------------------------------------------------------ */
+/* Vector icons                                                        */
+/* ------------------------------------------------------------------ */
+
+static void icon_tab_map(float cx, float cy, float s, IrColor col) {
+  float pts[16] = {
+    cx - 0.42f * s, cy - 0.28f * s,
+    cx - 0.14f * s, cy - 0.36f * s,
+    cx + 0.14f * s, cy - 0.26f * s,
+    cx + 0.42f * s, cy - 0.34f * s,
+    cx + 0.42f * s, cy + 0.30f * s,
+    cx + 0.14f * s, cy + 0.38f * s,
+    cx - 0.14f * s, cy + 0.28f * s,
+    cx - 0.42f * s, cy + 0.36f * s
+  };
+  r_poly_fan(pts, 8, cx, cy, col);
+  IrColor cut = HXA(0x0a0a0c, 0.85f * col.a);
+  r_line(cx - 0.14f * s, cy - 0.30f * s, cx - 0.14f * s, cy + 0.31f * s, 1.8f, cut);
+  r_line(cx + 0.14f * s, cy - 0.22f * s, cx + 0.14f * s, cy + 0.36f * s, 1.8f, cut);
+  /* Location pin cutout */
+  r_circle(cx, cy - 0.03f * s, 0.17f * s, cut);
+  r_tri(cx - 0.135f * s, cy + 0.02f * s, cx + 0.135f * s, cy + 0.02f * s,
+        cx, cy + 0.22f * s, cut);
+  r_circle(cx, cy - 0.03f * s, 0.065f * s, col);
+}
+
+static void icon_tab_person(float cx, float cy, float s, IrColor col) {
+  r_circle(cx, cy - 0.25f * s, 0.17f * s, col);
+  r_round_rect(cx - 0.30f * s, cy + 0.0f * s, 0.60f * s, 0.40f * s,
+               0.18f * s, col);
+}
+
+static void icon_tab_files(float cx, float cy, float s, IrColor col) {
+  IrColor back = ir_alpha(col, 0.52f);
+  r_round_rect(cx - 0.16f * s, cy - 0.34f * s, 0.48f * s, 0.62f * s,
+               0.035f * s, back);
+  r_round_rect(cx - 0.34f * s, cy - 0.36f * s, 0.50f * s, 0.68f * s,
+               0.035f * s, col);
+  IrColor cut = HXA(0x0a0a0c, 0.9f * col.a);
+  r_tri(cx + 0.16f * s, cy - 0.36f * s, cx - 0.02f * s, cy - 0.36f * s,
+        cx + 0.16f * s, cy - 0.18f * s, cut);
+  r_tri(cx - 0.02f * s, cy - 0.36f * s, cx + 0.16f * s, cy - 0.18f * s,
+        cx - 0.02f * s, cy - 0.18f * s, back);
+  r_rect(cx - 0.24f * s, cy - 0.10f * s, 0.30f * s, 0.055f * s, cut);
+  r_rect(cx - 0.24f * s, cy + 0.04f * s, 0.30f * s, 0.055f * s, cut);
+  r_rect(cx - 0.24f * s, cy + 0.18f * s, 0.20f * s, 0.055f * s, cut);
+}
+
+static void icon_doc(float cx, float cy, float s, IrColor col) {
+  r_round_rect_outline(cx - 0.34f * s, cy - 0.44f * s, 0.68f * s, 0.88f * s,
+                       2.0f, 1.4f, col);
+  r_rect(cx - 0.19f * s, cy - 0.20f * s, 0.38f * s, 1.6f, col);
+  r_rect(cx - 0.19f * s, cy - 0.02f * s, 0.38f * s, 1.6f, col);
+  r_rect(cx - 0.19f * s, cy + 0.16f * s, 0.26f * s, 1.6f, col);
+}
+
+static void icon_item_box(float cx, float cy, float s, IrColor col,
+                          IrColor bg) {
+  r_arc(cx, cy - 0.26f * s, 0.20f * s, (float)M_PI, 2.0f * (float)M_PI,
+        2.3f, col, false);
+  r_round_rect(cx - 0.43f * s, cy - 0.25f * s, 0.86f * s, 0.25f * s,
+               0.05f * s, bg);
+  r_round_rect_outline(cx - 0.46f * s, cy - 0.28f * s, 0.92f * s, 0.30f * s,
+                       0.07f * s, 2.2f, col);
+  r_round_rect_outline(cx - 0.42f * s, cy + 0.02f * s, 0.84f * s, 0.44f * s,
+                       0.06f * s, 2.2f, col);
+  r_line(cx - 0.27f * s, cy - 0.26f * s, cx - 0.27f * s, cy + 0.44f * s,
+         1.5f, ir_alpha(col, 0.8f * col.a));
+  r_line(cx + 0.27f * s, cy - 0.26f * s, cx + 0.27f * s, cy + 0.44f * s,
+         1.5f, ir_alpha(col, 0.8f * col.a));
+  r_round_rect(cx - 0.10f * s, cy - 0.07f * s, 0.20f * s, 0.20f * s,
+               0.03f * s, col);
+  r_round_rect(cx - 0.052f * s, cy - 0.025f * s, 0.104f * s, 0.11f * s,
+               0.02f * s, bg);
+}
+
+static void icon_typewriter(float cx, float cy, float s, IrColor col,
+                            IrColor bg) {
+  /* Paper sheet */
+  r_round_rect(cx - 0.20f * s, cy - 0.48f * s, 0.40f * s, 0.42f * s,
+               0.03f * s, bg);
+  r_round_rect_outline(cx - 0.20f * s, cy - 0.48f * s, 0.40f * s, 0.42f * s,
+                       0.03f * s, 1.9f, col);
+  for (int k = 0; k < 3; k++) {
+    r_rect(cx - 0.11f * s, cy - 0.39f * s + (float)k * 0.095f * s,
+           0.22f * s, 1.5f, ir_alpha(col, 0.8f * col.a));
+  }
+  /* Carriage bar */
+  r_round_rect(cx - 0.48f * s, cy - 0.11f * s, 0.96f * s, 0.14f * s,
+               0.05f * s, col);
+  /* Body */
+  r_round_rect(cx - 0.38f * s, cy + 0.02f * s, 0.76f * s, 0.42f * s,
+               0.08f * s, col);
+  r_round_rect(cx - 0.32f * s, cy + 0.08f * s, 0.64f * s, 0.30f * s,
+               0.045f * s, bg);
+  for (int row = 0; row < 2; row++) {
+    for (int k = 0; k < 4; k++) {
+      r_circle(cx - 0.20f * s + (float)k * 0.135f * s,
+               cy + 0.17f * s + (float)row * 0.11f * s,
+               0.032f * s, col);
+    }
+  }
+  /* Side knob */
+  r_ring(cx + 0.47f * s, cy - 0.02f * s, 0.085f * s, 0.045f * s, col);
+}
+
+static void icon_warning(float cx, float cy, float s, IrColor col) {
+  float pts[6] = {
+    cx, cy - 0.46f * s,
+    cx + 0.50f * s, cy + 0.42f * s,
+    cx - 0.50f * s, cy + 0.42f * s
+  };
+  r_polyline(pts, 3, 0.066f * s, col, true);
+  r_line(cx, cy - 0.15f * s, cx, cy + 0.12f * s, 0.072f * s, col);
+  r_circle(cx, cy + 0.272f * s, 0.045f * s, col);
+}
+
+static void icon_shield(float cx, float cy, float s, IrColor col,
+                        IrColor cut) {
+  float pts[14] = {
+    cx - 0.34f * s, cy - 0.42f * s,
+    cx + 0.34f * s, cy - 0.42f * s,
+    cx + 0.34f * s, cy - 0.02f * s,
+    cx + 0.24f * s, cy + 0.24f * s,
+    cx, cy + 0.44f * s,
+    cx - 0.24f * s, cy + 0.24f * s,
+    cx - 0.34f * s, cy - 0.02f * s
+  };
+  r_poly_fan(pts, 7, cx, cy, col);
+  r_line(cx, cy - 0.24f * s, cx, cy + 0.28f * s, 0.085f * s, cut);
+  r_line(cx - 0.16f * s, cy + 0.02f * s, cx + 0.16f * s, cy + 0.02f * s,
+         0.085f * s, cut);
+}
+
+static void icon_dpad(float cx, float cy, float s, IrColor col, IrColor bg) {
+  r_line(cx, cy - 0.30f * s, cx, cy + 0.30f * s, 0.14f * s, col);
+  r_line(cx - 0.30f * s, cy, cx + 0.30f * s, cy, 0.14f * s, col);
+  r_circle(cx, cy, 0.12f * s, bg);
+  r_circle(cx, cy, 0.055f * s, col);
+  r_tri(cx, cy - 0.43f * s, cx - 0.10f * s, cy - 0.28f * s,
+        cx + 0.10f * s, cy - 0.28f * s, col);
+  r_tri(cx, cy + 0.43f * s, cx - 0.10f * s, cy + 0.28f * s,
+        cx + 0.10f * s, cy + 0.28f * s, col);
+  r_tri(cx - 0.43f * s, cy, cx - 0.28f * s, cy - 0.10f * s,
+        cx - 0.28f * s, cy + 0.10f * s, col);
+  r_tri(cx + 0.43f * s, cy, cx + 0.28f * s, cy - 0.10f * s,
+        cx + 0.28f * s, cy + 0.10f * s, col);
+}
+
+static void icon_keyhole(float cx, float cy, float s, IrColor col) {
+  r_ring(cx, cy - 0.14f * s, 0.24f * s, 0.085f * s, col);
+  float pts[8] = {
+    cx - 0.09f * s, cy + 0.02f * s,
+    cx + 0.09f * s, cy + 0.02f * s,
+    cx + 0.18f * s, cy + 0.42f * s,
+    cx - 0.18f * s, cy + 0.42f * s
+  };
+  r_poly_fan(pts, 4, cx, cy + 0.22f * s, col);
+}
+
+/* ------------------------------------------------------------------ */
+/* Keycaps, hints, rule helpers                                        */
+/* ------------------------------------------------------------------ */
+
+typedef struct UiHint {
+  const char *key;
+  const char *label;
+} UiHint;
+
+static float keycap_w(FontId f, const char *label, float h) {
+  float tw = r_text_width(f, label);
+  float w = tw + h * 0.80f;
+  if (w < h * 1.15f) w = h * 1.15f;
+  return w;
+}
+
+static float draw_keycap(float x, float y_center, const char *label,
+                         FontId font, float h, float alpha) {
+  float w = keycap_w(font, label, h);
+  float top = y_center - h * 0.5f;
+  r_round_rect(x, top + 2.0f, w, h, h * 0.22f, ir_rgb(0.0f, 0.0f, 0.0f, 0.40f * alpha));
+  r_round_rect_grad(x, top, w, h, h * 0.22f,
+                    ir_hex(0x2b2b2e, 0.96f * alpha),
+                    ir_hex(0x121214, 0.96f * alpha));
+  r_round_rect_outline(x, top, w, h, h * 0.22f, 1.3f,
+                       ir_hex(0xd0d0ca, 0.72f * alpha));
+  float ty = y_center - r_font_line_height(font) * 0.5f - 0.5f;
+  r_text_align(font, x + w * 0.5f, ty, ir_hex(0xf0f0ec, alpha),
+               IR_ALIGN_CENTER, label);
+  return w;
+}
+
+static void draw_hints_right(const UiHint *hints, int n, float right_x,
+                             float yc, float alpha) {
+  const float hcap = 24.0f;
+  const FontId kf = F_SEMI_13;
+  const FontId lf = F_REG_17;
+  float widths[8];
+  float total = 0.0f;
+  for (int i = 0; i < n && i < 8; i++) {
+    widths[i] = keycap_w(kf, hints[i].key, hcap) + 7.0f +
+                r_text_width(lf, hints[i].label);
+    total += widths[i];
+    if (i < n - 1) total += 22.0f;
+  }
+  float x = right_x - total;
+  for (int i = 0; i < n && i < 8; i++) {
+    float kw = draw_keycap(x, yc, hints[i].key, kf, hcap, alpha);
+    x += kw + 7.0f;
+    r_text(lf, x, yc - r_font_line_height(lf) * 0.5f,
+           ir_hex(0xcfcfcc, alpha), hints[i].label);
+    x += r_text_width(lf, hints[i].label) + 22.0f;
+  }
+}
+
+static void draw_hints_centered(const UiHint *hints, int n, float cx,
+                                float yc, float hcap, FontId kf, FontId lf,
+                                float gap, float alpha) {
+  float widths[12];
+  float total = 0.0f;
+  for (int i = 0; i < n && i < 12; i++) {
+    widths[i] = keycap_w(kf, hints[i].key, hcap) + 7.0f +
+                r_text_width(lf, hints[i].label);
+    total += widths[i];
+    if (i < n - 1) total += gap;
+  }
+  float x = cx - total * 0.5f;
+  for (int i = 0; i < n && i < 12; i++) {
+    float kw = draw_keycap(x, yc, hints[i].key, kf, hcap, alpha);
+    x += kw + 7.0f;
+    r_text(lf, x, yc - r_font_line_height(lf) * 0.5f,
+           ir_hex(0xd6d6d4, alpha), hints[i].label);
+    x += r_text_width(lf, hints[i].label) + gap;
+  }
+}
+
+static void draw_fade_rule(float y, float x0, float x1, float alpha) {
+  float mid = x0 + (x1 - x0) * 0.5f;
+  r_rect_grad_h(x0, y, mid - x0, 1.2f,
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.0f),
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.20f * alpha));
+  r_rect_grad_h(mid, y, x1 - mid, 1.2f,
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.20f * alpha),
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.0f));
+}
+
+/* ------------------------------------------------------------------ */
+/* Font selection                                                      */
+/* ------------------------------------------------------------------ */
+
+static FontId label_font_for_zoom(float z) {
+  static const FontId fonts[] = {
+    F_REG_17, F_REG_18, F_REG_20, F_REG_22, F_REG_24, F_REG_28
+  };
+  static const float sizes[] = { 17.0f, 18.0f, 20.0f, 22.0f, 24.0f, 28.0f };
+  /* ~1.35x larger than the first-pass label sizing so names read clearly
+   * against detailed rooms at every zoom level. */
+  float target = ir_clampf(16.0f * 1.35f * powf(z / 3.6f, 0.55f), 17.0f, 27.0f);
+  int best = 0;
+  float best_d = 1e9f;
+  for (int i = 0; i < 6; i++) {
+    float d = fabsf(sizes[i] - target);
+    if (d < best_d) {
+      best_d = d;
+      best = i;
+    }
+  }
+  return fonts[best];
+}
+
+/* ------------------------------------------------------------------ */
+/* Health monitor (ECG)                                                */
+/* ------------------------------------------------------------------ */
+
+static float ecg_wave(float ph) {
+  float v = 0.0f;
+  float d;
+  d = (ph - 0.14f) / 0.032f; v += 0.10f * expf(-d * d);
+  d = (ph - 0.270f) / 0.012f; v -= 0.13f * expf(-d * d);
+  d = (ph - 0.300f) / 0.014f; v += 1.00f * expf(-d * d);
+  d = (ph - 0.335f) / 0.016f; v -= 0.29f * expf(-d * d);
+  d = (ph - 0.470f) / 0.048f; v += 0.21f * expf(-d * d);
+  return v;
+}
+
+static void draw_ecg(const Game *g, float x, float y, float w, float h) {
+  /* Frame + background */
+  r_rect(x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f, ir_hex(0x000000, 0.45f));
+  r_rect_grad_v(x, y, w, h, ir_hex(0x071b0e, 0.82f), ir_hex(0x041209, 0.82f));
+  /* Grid */
+  for (int i = 0; i <= 19; i++) {
+    float gx = x + (float)i * w / 19.0f;
+    r_rect(gx, y, 1.0f, h, ir_hex(0x0e2c19, 0.85f));
+  }
+  for (int i = 0; i <= 10; i++) {
+    float gy = y + (float)i * h / 10.0f;
+    r_rect(x, gy, w, 1.0f, ir_hex(0x0e2c19, 0.85f));
+  }
+  r_rect_outline(x, y, w, h, 1.4f, ir_hex(0x123a22, 0.9f));
+
+  const int n = 150;
+  float pts[150 * 2];
+  IrColor cols[150];
+  float base_y = y + 92.0f;
+  float amp = 50.0f;
+  for (int i = 0; i < n; i++) {
+    float u = (float)i / (float)(n - 1);
+    double p = (double)g->time * 0.62 - (1.0 - (double)u) * 1.55;
+    float ph = (float)(p - floor(p));
+    float v = ecg_wave(ph);
+    pts[i * 2] = x + 12.0f + u * (w - 24.0f);
+    pts[i * 2 + 1] = base_y - v * amp;
+    float trail = 0.18f + 0.82f * ir_smoothstep(0.10f, 1.0f, u);
+    float inten = 0.55f + 0.45f * ir_minf(1.0f, fabsf(v) * 1.4f);
+    cols[i] = ir_hex(0x1ec85a, trail * inten);
+  }
+  /* Phosphor glow passes */
+  for (int pass = 0; pass < 3; pass++) {
+    IrColor glow_cols[150];
+    float mul = (pass == 0) ? 0.07f : ((pass == 1) ? 0.22f : 1.0f);
+    float th = (pass == 0) ? 8.0f : ((pass == 1) ? 4.0f : 1.7f);
+    for (int i = 0; i < n; i++) {
+      glow_cols[i] = ir_alpha(cols[i], mul);
+    }
+    r_polyline_cols(pts, n, th, glow_cols, false);
+  }
+
+  /* "FINE" label with faint glow */
+  float fy = y + h - 42.0f;
+  r_text_align(F_SEMI_20, x + 19.0f, fy + 1.0f, ir_hex(0x1b8a42, 0.28f), IR_ALIGN_LEFT, "FINE");
+  r_text_align(F_SEMI_20, x + 17.0f, fy + 1.0f, ir_hex(0x1b8a42, 0.28f), IR_ALIGN_LEFT, "FINE");
+  r_text_align(F_SEMI_20, x + 18.0f, fy, ir_hex(0x1b8a42, 0.95f), IR_ALIGN_LEFT, "FINE");
+  /* tiny heartbeat tick left of the label */
+  r_circle(x + 8.0f, fy + 12.0f, 2.2f, ir_hex(0x1b8a42, 0.9f));
+}
+
+/* ------------------------------------------------------------------ */
+/* Slots                                                               */
+/* ------------------------------------------------------------------ */
+
+typedef enum SlotState {
+  SLOT_NORMAL = 0,
+  SLOT_SELECTED,
+  SLOT_SOURCE,
+  SLOT_COMBINE_VALID,
+  SLOT_COMBINE_INVALID,
+  SLOT_TARGET
+} SlotState;
+
+static void draw_slot(const Game *g, float x, float y, const ItemStack *st,
+                      SlotState state, bool show_e, float alpha) {
+  const float sz = SLOT_SZ;
+  float pulse = 0.5f + 0.5f * sinf(g->time * 6.0f);
+  r_round_rect_grad(x, y, sz, sz, 3.0f, ir_hex(0x19191b, 0.94f * alpha),
+                    ir_hex(0x0c0c0e, 0.94f * alpha));
+  r_rect(x + 3.0f, y + 1.5f, sz - 6.0f, 1.0f, ir_hex(0xffffff, 0.05f * alpha));
+  IrColor border = ir_hex(0x4b4b4f, 0.95f * alpha);
+  float bth = 1.5f;
+  if (state == SLOT_SELECTED) {
+    for (int k = 3; k >= 1; k--) {
+      float e = (float)k * 2.2f;
+      r_round_rect_outline(x - e, y - e, sz + 2.0f * e, sz + 2.0f * e,
+                           3.0f + e * 0.5f, 1.4f,
+                           ir_hex(0xe8e8e0, 0.055f * (float)k * alpha));
+    }
+    border = ir_hex(0xe8e8e0, 0.98f * alpha);
+    bth = 2.6f;
+  } else if (state == SLOT_SOURCE) {
+    r_round_rect_outline(x - 5.0f, y - 5.0f, sz + 10.0f, sz + 10.0f, 5.0f,
+                         1.3f, ir_hex(0xf4da84, 0.24f * alpha));
+    border = ir_hex(0xf4da84, 0.95f * alpha);
+    bth = 2.4f;
+  } else if (state == SLOT_COMBINE_VALID) {
+    for (int k = 3; k >= 1; k--) {
+      float e = (float)k * 2.2f;
+      r_round_rect_outline(x - e, y - e, sz + 2.0f * e, sz + 2.0f * e,
+                           3.0f + e * 0.5f, 1.4f,
+                           ir_hex(0x7ad47a, (0.05f + 0.05f * pulse) * (float)k * alpha));
+    }
+    border = ir_hex(0x7ad47a, (0.70f + 0.30f * pulse) * alpha);
+    bth = 2.6f;
+  } else if (state == SLOT_COMBINE_INVALID) {
+    border = ir_hex(0x353538, 0.8f * alpha);
+  } else if (state == SLOT_TARGET) {
+    for (int k = 3; k >= 1; k--) {
+      float e = (float)k * 2.2f;
+      r_round_rect_outline(x - e, y - e, sz + 2.0f * e, sz + 2.0f * e,
+                           3.0f + e * 0.5f, 1.4f,
+                           ir_hex(0xf4da84, 0.06f * (float)k * alpha));
+    }
+    border = ir_hex(0xf4da84, (0.72f + 0.28f * pulse) * alpha);
+    bth = 2.6f;
+  }
+  r_round_rect_outline(x, y, sz, sz, 3.0f, bth, border);
+
+  if (!st || st->id == ITEM_NONE) {
+    float m = 14.0f;
+    IrColor xc = ir_hex(0x3d3d40, alpha);
+    r_line(x + m, y + m, x + sz - m, y + sz - m, 1.5f, xc);
+    r_line(x + sz - m, y + m, x + m, y + sz - m, 1.5f, xc);
+    return;
+  }
+  const ItemDef *d = item_def(st->id);
+  if (!d) {
+    return;
+  }
+  float ca = (state == SLOT_COMBINE_INVALID) ? alpha * 0.32f : alpha;
+  draw_item_shape(st->id, x + sz * 0.5f, y + sz * 0.5f, 46.0f, ca, false);
+  if (show_e && st->equipped) {
+    r_text(F_SEMI_14, x + 9.0f, y + 5.0f, ir_hex(0xf4f4f0, alpha), "E");
+  }
+  if (d->show_count) {
+    char cnt[16];
+    snprintf(cnt, sizeof(cnt), "%d", st->count);
+    IrColor cc;
+    if (st->count == 0) {
+      cc = ir_hex(0xd03a3a, alpha);
+    } else if (d->weapon) {
+      cc = ir_hex(0x7ad47a, alpha);
+    } else {
+      cc = ir_hex(0xe2e2e0, alpha);
+    }
+    r_text_align(F_SEMI_15, x + sz - 8.0f, y + sz - 22.0f, cc,
+                 IR_ALIGN_RIGHT, cnt);
+  }
+  if (st->used) {
+    draw_check(x + sz - 15.0f, y + sz - 15.0f, 1.0f, alpha);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared panels / description / modal / toast / FPS                   */
+/* ------------------------------------------------------------------ */
+
+static void draw_item_desc(const Game *g, const ItemStack *st, float x,
+                           float y, float w, float alpha, bool highlight) {
+  if (highlight) {
+    float pulse = ir_clampf(g->examine_t / 1.8f, 0.0f, 1.0f);
+    for (int k = 3; k >= 1; k--) {
+      float e = (float)k * 2.4f;
+      r_round_rect_outline(x - 14.0f - e, y - 10.0f - e, w + 28.0f + 2.0f * e,
+                           212.0f + 2.0f * e, 4.0f + e * 0.4f, 1.4f,
+                           ir_hex(0xe8e8e0, 0.05f * pulse * (float)k * alpha));
+    }
+    r_round_rect(x - 14.0f, y - 10.0f, w + 28.0f, 212.0f, 4.0f,
+                 ir_hex(0xe8e8e0, 0.045f * pulse * alpha));
+    r_round_rect_outline(x - 14.0f, y - 10.0f, w + 28.0f, 212.0f, 4.0f, 2.0f,
+                         ir_hex(0xe8e8e0, 0.62f * pulse * alpha));
+  }
+  r_rect_grad_h(x, y, w, 1.0f, ir_rgb(1.0f, 1.0f, 1.0f, 0.22f * alpha),
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.06f * alpha));
+  if (st && st->id != ITEM_NONE) {
+    const ItemDef *d = item_def(st->id);
+    if (d) {
+      r_text(F_SEMI_24, x, y + 14.0f, ir_hex(0xf2f2ee, alpha), d->name);
+      r_text(F_REG_16, x, y + 49.0f, ir_hex(0x8e908f, alpha), d->category);
+      r_rect_grad_h(x, y + 78.0f, w, 1.0f,
+                    ir_rgb(1.0f, 1.0f, 1.0f, 0.24f * alpha),
+                    ir_rgb(1.0f, 1.0f, 1.0f, 0.05f * alpha));
+      const char *p = d->desc;
+      float ly = y + 92.0f;
+      char line[128];
+      int len = 0;
+      while (*p) {
+        if (*p == '\n') {
+          line[len] = '\0';
+          if (len > 0) {
+            r_text(F_REG_20, x, ly, ir_hex(0xe2e2e0, alpha), line);
+          }
+          ly += 27.0f;
+          len = 0;
+          p++;
+        } else {
+          if (len < 127) line[len++] = *p;
+          p++;
+        }
+      }
+      if (len > 0) {
+        line[len] = '\0';
+        r_text(F_REG_20, x, ly, ir_hex(0xe2e2e0, alpha), line);
+      }
+    }
+  } else {
+    r_text(F_REG_20, x, y + 24.0f, ir_hex(0x77797a, alpha), "No item selected.");
+  }
+}
+
+static void draw_confirm_modal(const Game *g, float lw, float lh,
+                               const char *line1, const char *line2,
+                               int choice) {
+  (void)g;
+  /* Full-screen dark veil, no card box: triangle, two lines, stacked Yes/No. */
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.0f, 0.0f, 0.0f, 0.84f));
+  float cx = lw * 0.5f;
+  float cy = lh * 0.5f;
+  IrColor text_col = HX(0xd0d0ce);
+  icon_warning(cx, cy - 113.0f, 78.0f, HX(0xd0d0ce));
+  r_text_align(F_REG_22, cx, cy - 54.0f, text_col, IR_ALIGN_CENTER, line1);
+  r_text_align(F_REG_22, cx, cy - 16.0f, text_col, IR_ALIGN_CENTER, line2);
+  const char *labels[2] = { "Yes", "No" };
+  const float bw = 390.0f;
+  const float bh = 46.0f;
+  for (int k = 0; k < 2; k++) {
+    float by = cy + 44.0f + (float)k * (bh + 12.0f);
+    float bx = cx - bw * 0.5f;
+    bool sel = (choice == k);
+    if (sel) {
+      for (int j = 3; j >= 1; j--) {
+        float e = (float)j * 2.4f;
+        r_round_rect_outline(bx - e, by - e, bw + 2.0f * e, bh + 2.0f * e,
+                             3.0f + e * 0.4f, 1.4f,
+                             ir_hex(0xe6e6e0, 0.045f * (float)j));
+      }
+      r_round_rect_grad(bx, by, bw, bh, 3.0f, ir_hex(0x2a2a2a, 1.0f),
+                        ir_hex(0x222222, 1.0f));
+      /* Subtle dark-to-light-to-dark vertical highlight */
+      r_rect_grad_v(bx + 5.0f, by + 2.5f, bw - 10.0f, bh * 0.46f,
+                    ir_hex(0x3a3a3a, 0.72f), ir_hex(0x3a3a3a, 0.0f));
+      r_rect_grad_v(bx + 5.0f, by + bh * 0.52f, bw - 10.0f, bh * 0.40f,
+                    ir_hex(0x1c1c1c, 0.0f), ir_hex(0x1c1c1c, 0.45f));
+      r_round_rect_outline(bx, by, bw, bh, 3.0f, 2.0f,
+                           ir_hex(0xe6e6e0, 1.0f));
+    }
+    r_text_align(F_SEMI_24, cx,
+                 by + (bh - r_font_line_height(F_SEMI_24)) * 0.5f - 1.0f,
+                 sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0x9c9c9a, 1.0f),
+                 IR_ALIGN_CENTER, labels[k]);
+  }
+}
+
+static void draw_toast(const Game *g, float lw, float lh) {
+  if (g->toast_t <= 0.0f || g->toast[0] == '\0') {
+    return;
+  }
+  (void)lh;
+  float age = TOAST_DURATION - g->toast_t;
+  float fade_in = ir_clampf(age / 0.16f, 0.0f, 1.0f);
+  float fade_out = ir_clampf(g->toast_t / 0.35f, 0.0f, 1.0f);
+  float a = fade_in * fade_out;
+  float tw = r_text_width(F_REG_18, g->toast);
+  float bw = tw + 52.0f;
+  if (bw < 200.0f) bw = 200.0f;
+  float bh = 36.0f;
+  float bx = lw * 0.5f - bw * 0.5f;
+  /* Clean top-of-screen notification just below the main divider rule. */
+  float by = 228.0f + (1.0f - fade_in) * 4.0f;
+  r_round_rect(bx, by, bw, bh, 4.0f, ir_hex(0x0b0b0d, 0.92f * a));
+  r_round_rect_outline(bx, by, bw, bh, 4.0f, 1.3f, ir_hex(0xc8c8c4, 0.55f * a));
+  r_text_align(F_REG_18, lw * 0.5f,
+               by + (bh - r_font_line_height(F_REG_18)) * 0.5f,
+               ir_hex(0xf0f0ec, a), IR_ALIGN_CENTER, g->toast);
+}
+
+static void draw_fps(float lw, float fps) {
+  char buf[32];
+  int n = (int)(fps + 0.5f);
+  if (n < 0) n = 0;
+  if (n > 999) n = 999;
+  snprintf(buf, sizeof(buf), "%d FPS", n);
+  r_text_align(F_REG_18, lw - 28.0f, 22.0f, ir_hex(0xc8c8c8, 0.75f),
+               IR_ALIGN_RIGHT, buf);
+}
+
+/* ------------------------------------------------------------------ */
+/* Navigation bar                                                      */
+/* ------------------------------------------------------------------ */
+
+static void draw_navbar(const Game *g, float lw, int title_mode) {
+  /* RE2R hierarchy: area title sits left-aligned just above the main rule;
+   * the objective sits below it with its own subtle fading underline. */
+  if (title_mode != 0) {
+    const char *title = "Police Station";
+    if (title_mode == 2) title = "Item Box";
+    if (title_mode == 3) title = "Use Item";
+    r_text(F_REG_22, 66.0f, 176.0f, HX(0xe8e8e6), title);
+  }
+  draw_fade_rule(214.0f, 26.0f, lw - 26.0f, 1.0f);
+  r_text(F_REG_20, 66.0f, 226.0f, HX(0xe8e8e6),
+         "> Investigate the police station");
+  r_rect_grad_h(26.0f, 256.0f, 394.0f, 1.2f,
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.20f),
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.0f));
+
+  if (g->screen == SCR_MAP || g->screen == SCR_ITEMS ||
+      g->screen == SCR_FILES) {
+    float cx = lw * 0.738f;
+    float y = 116.0f;
+    float qw = keycap_w(F_SEMI_13, "Q", 26.0f);
+    draw_keycap(cx - 146.0f - qw * 0.5f, y, "Q", F_SEMI_13, 26.0f, 0.92f);
+    float ew = keycap_w(F_SEMI_13, "E", 26.0f);
+    draw_keycap(cx + 146.0f - ew * 0.5f, y, "E", F_SEMI_13, 26.0f, 0.92f);
+    IrColor on = HX(0xf4f4f0);
+    IrColor off = HXA(0x9a9a98, 0.70f);
+    int active = g->active_tab;
+    icon_tab_map(cx - 72.0f, y, 38.0f, active == 0 ? on : off);
+    icon_tab_person(cx, y, 38.0f, active == 1 ? on : off);
+    icon_tab_files(cx + 72.0f, y, 38.0f, active == 2 ? on : off);
+    float dot_x = cx + (float)(active - 1) * 72.0f;
+    r_circle(dot_x, 150.0f, 5.4f, HXA(0xf4f4f0, 0.16f));
+    r_circle(dot_x, 150.0f, 3.2f, HX(0xf4f4f0));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Map rendering                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct MapView {
+  float z;
+  float ox, oy;
+  float lw, lh;
+} MapView;
+
+static float mv_sx(const MapView *m, float wx) {
+  return m->ox + wx * m->z;
+}
+
+static float mv_sy(const MapView *m, float wy) {
+  return m->oy + wy * m->z;
+}
+
+static void room_colors(const Room *r, IrColor *center, IrColor *edge,
+                        float *out_a) {
+  float a = ir_smoothstep(0.0f, 1.0f, r->reveal);
+  IrColor cb = ir_hex(0x1c323f, a);
+  IrColor cr = ir_hex(0x431214, a);
+  IrColor eb = ir_hex(0x111f28, a);
+  IrColor er = ir_hex(0x2a0a0b, a);
+  *center = ir_mix(cb, cr, r->search_mix);
+  *edge = ir_mix(eb, er, r->search_mix);
+  *out_a = a;
+}
+
+static void draw_map_grid(const MapView *m) {
+  const float spacing = 56.0f;
+  float wx0 = (0.0f - m->ox) / m->z;
+  float wx1 = (m->lw - m->ox) / m->z;
+  float wy0 = (0.0f - m->oy) / m->z;
+  float wy1 = (m->lh - m->oy) / m->z;
+  int ix0 = (int)floorf(wx0 / spacing);
+  int ix1 = (int)ceilf(wx1 / spacing);
+  int iy0 = (int)floorf(wy0 / spacing);
+  int iy1 = (int)ceilf(wy1 / spacing);
+  IrColor gc = HX(0x141618);
+  IrColor pc = HX(0x2c3034);
+  for (int ix = ix0; ix <= ix1; ix++) {
+    float sx = mv_sx(m, (float)ix * spacing);
+    if (sx < -4.0f || sx > m->lw + 4.0f) continue;
+    for (float yy = -2.0f; yy < m->lh + 2.0f; yy += 11.0f) {
+      r_rect(sx, yy, 1.0f, 3.0f, gc);
+    }
+  }
+  for (int iy = iy0; iy <= iy1; iy++) {
+    float sy = mv_sy(m, (float)iy * spacing);
+    if (sy < -4.0f || sy > m->lh + 4.0f) continue;
+    for (float xx = -2.0f; xx < m->lw + 2.0f; xx += 11.0f) {
+      r_rect(xx, sy, 3.0f, 1.0f, gc);
+    }
+  }
+  for (int ix = ix0; ix <= ix1; ix++) {
+    float sx = mv_sx(m, (float)ix * spacing);
+    if (sx < -6.0f || sx > m->lw + 6.0f) continue;
+    for (int iy = iy0; iy <= iy1; iy++) {
+      float sy = mv_sy(m, (float)iy * spacing);
+      if (sy < -6.0f || sy > m->lh + 6.0f) continue;
+      r_rect(sx - 4.5f, sy - 0.5f, 9.0f, 1.0f, pc);
+      r_rect(sx - 0.5f, sy - 4.5f, 1.0f, 9.0f, pc);
+    }
+  }
+}
+
+static void draw_room_fill(const Room *r, const MapView *m, IrColor center) {
+  if (!r->revealed || r->reveal <= 0.001f) {
+    return;
+  }
+  for (int k = 0; k < r->nrects; k++) {
+    float x0 = mv_sx(m, r->rects[k].x0);
+    float y0 = mv_sy(m, r->rects[k].y0);
+    float x1 = mv_sx(m, r->rects[k].x1);
+    float y1 = mv_sy(m, r->rects[k].y1);
+    float w = x1 - x0, h = y1 - y0;
+    if (x1 < -40.0f || x0 > m->lw + 40.0f || y1 < -40.0f || y0 > m->lh + 40.0f) {
+      continue;
+    }
+    float rtl = 0.0f, rtr = 0.0f, rbr = 0.0f, rbl = 0.0f;
+    if (r->id == 2 && k == 1) {
+      rbl = rbr = 7.0f * m->z;
+    } else if (r->id == 3 && k == 2) {
+      rbr = 6.0f * m->z;
+    }
+    if (rtl > 0.0f || rtr > 0.0f || rbr > 0.0f || rbl > 0.0f) {
+      r_round_rect_ex(x0, y0, w, h, rtl, rtr, rbr, rbl, center, center);
+    } else {
+      r_rect(x0, y0, w, h, center);
+    }
+  }
+}
+
+static void draw_arc_bevel(float cx, float cy, float rad, float depth,
+                           float a0, float a1, IrColor edge) {
+  if (depth <= 0.01f || rad <= 0.01f) {
+    return;
+  }
+  if (depth > rad) {
+    depth = rad;
+  }
+  int segs = (int)(fabsf(a1 - a0) * rad * 0.20f) + 4;
+  if (segs < 4) segs = 4;
+  if (segs > 48) segs = 48;
+  float ri = rad - depth;
+  IrColor co = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
+  IrColor ci = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+  for (int i = 0; i < segs; i++) {
+    float t0 = (float)i / (float)segs;
+    float t1 = (float)(i + 1) / (float)segs;
+    float ang0 = a0 + (a1 - a0) * t0;
+    float ang1 = a0 + (a1 - a0) * t1;
+    float c0 = cosf(ang0), s0 = sinf(ang0);
+    float c1 = cosf(ang1), s1 = sinf(ang1);
+    float ox0 = cx + c0 * rad, oy0 = cy + s0 * rad;
+    float ox1 = cx + c1 * rad, oy1 = cy + s1 * rad;
+    float ix0 = cx + c0 * ri, iy0 = cy + s0 * ri;
+    float ix1 = cx + c1 * ri, iy1 = cy + s1 * ri;
+    r_quad_col(ox0, oy0, co, ox1, oy1, co, ix1, iy1, ci, ix0, iy0, ci);
+  }
+}
+
+static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
+  if (!r->revealed || r->reveal <= 0.001f) {
+    return;
+  }
+  float D = 9.0f * m->z;
+  /* Never let the linear edge strips overrun a rounded corner; the corner
+   * fan below uses the same clamped depth so the gradients meet cleanly. */
+  if (r->narcs > 0) {
+    float r_bevel = 1e9f;
+    for (int i = 0; i < r->narcs; i++) {
+      r_bevel = ir_minf(r_bevel, r->arcs[i].r * m->z);
+    }
+    if (D > r_bevel) {
+      D = r_bevel;
+    }
+  }
+  if (D > 70.0f) D = 70.0f;
+  IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
+  IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+  for (int i = 0; i < r->nrender; i++) {
+    const WallSeg *w = &r->render_walls[i];
+    bool horiz = fabsf(w->y0 - w->y1) < 0.001f;
+    if (horiz) {
+      float ax = ir_minf(w->x0, w->x1), bx = ir_maxf(w->x0, w->x1);
+      float sx0 = mv_sx(m, ax), sx1 = mv_sx(m, bx), sy = mv_sy(m, w->y0);
+      if (sx1 < 0.0f || sx0 > m->lw) continue;
+      if (w->inward > 0) {
+        r_rect_grad_v(sx0, sy, sx1 - sx0, D, c_edge, c_in);
+      } else {
+        r_rect_grad_v(sx0, sy - D, sx1 - sx0, D, c_in, c_edge);
+      }
+    } else {
+      float ay = ir_minf(w->y0, w->y1), by = ir_maxf(w->y0, w->y1);
+      float sy0 = mv_sy(m, ay), sy1 = mv_sy(m, by), sx = mv_sx(m, w->x0);
+      if (sy1 < 0.0f || sy0 > m->lh) continue;
+      if (w->inward > 0) {
+        r_rect_grad_h(sx, sy0, D, sy1 - sy0, c_edge, c_in);
+      } else {
+        r_rect_grad_h(sx - D, sy0, D, sy1 - sy0, c_in, c_edge);
+      }
+    }
+  }
+  for (int i = 0; i < r->narcs; i++) {
+    const ArcSeg *arc = &r->arcs[i];
+    float cx = mv_sx(m, arc->cx);
+    float cy = mv_sy(m, arc->cy);
+    float rad = arc->r * m->z;
+    draw_arc_bevel(cx, cy, rad, D, arc->a0, arc->a1, edge);
+  }
+}
+
+static void draw_wall_line(float x0, float y0, float x1, float y1, float th,
+                           IrColor main, IrColor drop, bool caps) {
+  r_line(x0, y0 + 1.2f, x1, y1 + 1.2f, th + 2.2f, drop);
+  r_line(x0, y0, x1, y1, th, main);
+  if (caps) {
+    r_circle(x0, y0, th * 0.5f, main);
+    r_circle(x1, y1, th * 0.5f, main);
+  }
+}
+
+static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
+  (void)g;
+  if (!r->revealed || r->reveal <= 0.001f) {
+    return;
+  }
+  float a = ir_smoothstep(0.0f, 1.0f, r->reveal);
+  float th = ir_clampf(1.5f * m->z, 2.0f, 4.4f);
+  IrColor main = ir_hex(0x767b78, a);
+  IrColor drop = ir_hex(0x0b0d0e, 0.92f * a);
+  for (int i = 0; i < r->nrender; i++) {
+    const WallSeg *w = &r->render_walls[i];
+    float ax = ir_minf(w->x0, w->x1), bx = ir_maxf(w->x0, w->x1);
+    float ay = ir_minf(w->y0, w->y1), by = ir_maxf(w->y0, w->y1);
+    draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, bx), mv_sy(m, by),
+                   th, main, drop, true);
+  }
+  for (int i = 0; i < r->narcs; i++) {
+    const ArcSeg *arc = &r->arcs[i];
+    float cx = mv_sx(m, arc->cx);
+    float cy = mv_sy(m, arc->cy);
+    float rad = arc->r * m->z;
+    r_arc(cx, cy + 1.2f, rad, arc->a0, arc->a1, th + 2.2f, drop, true);
+    r_arc(cx, cy, rad, arc->a0, arc->a1, th, main, true);
+  }
+}
+
+static void draw_extra_walls(const Game *g, const World *w, const MapView *m) {
+  for (int i = 0; i < EXTRA_WALL_COUNT; i++) {
+    const ExtraWall *ew = &w->extra_walls[i];
+    if (ew->floor != g->view_floor) continue;
+    const Room *r = &w->rooms[ew->room_id];
+    if (!r->revealed || r->reveal <= 0.001f) continue;
+    float alpha = ir_smoothstep(0.0f, 1.0f, r->reveal);
+    float wth = ir_clampf(1.5f * m->z, 2.0f, 4.4f) * 0.9f;
+    IrColor main = ir_hex(0x767b78, alpha);
+    IrColor drop = ir_hex(0x0b0d0e, 0.9f * alpha);
+    draw_wall_line(mv_sx(m, ew->seg.x0), mv_sy(m, ew->seg.y0),
+                   mv_sx(m, ew->seg.x1), mv_sy(m, ew->seg.y1), wth, main, drop,
+                   true);
+  }
+}
+
+static void draw_stair_graphic(const StairGraphic *st, const MapView *m,
+                               float alpha) {
+  if (alpha <= 0.01f) {
+    return;
+  }
+  float sx0 = mv_sx(m, st->x0);
+  float sy0 = mv_sy(m, st->y0);
+  float sx1 = mv_sx(m, st->x1);
+  float sy1 = mv_sy(m, st->y1);
+  float w = sx1 - sx0, h = sy1 - sy0;
+  r_rect(sx0, sy0, w, h, ir_hex(0x15181a, 0.62f * alpha));
+  float inset = 0.9f * m->z;
+  IrColor top = ir_hex(0x8a8f8b, 0.34f * alpha);
+  IrColor bot = ir_hex(0x535754, 0.30f * alpha);
+  r_rect_grad_v(sx0 + inset, sy0 + inset, w - 2.0f * inset, h - 2.0f * inset,
+                top, bot);
+  r_rect_grad_v(sx0 + inset, sy0 + inset, w - 2.0f * inset, 2.4f * m->z,
+                ir_hex(0x0b0d0e, 0.5f * alpha), ir_hex(0x0b0d0e, 0.0f));
+  r_rect_outline(sx0, sy0, w, h, 1.3f, ir_hex(0x14171a, 0.88f * alpha));
+  r_rect_outline(sx0 + inset, sy0 + inset, w - 2.0f * inset, h - 2.0f * inset,
+                 1.0f, ir_hex(0x6e736f, 0.45f * alpha));
+  IrColor c_top = ir_hex(0x939894, 0.92f * alpha);
+  IrColor c_bot = ir_hex(0x5e6360, 0.92f * alpha);
+  float th = ir_clampf(0.60f * m->z, 1.1f, 2.3f);
+  for (int i = 1; i <= st->lines; i++) {
+    float wx = st->x0 + (st->x1 - st->x0) * (float)i / (float)(st->lines + 1);
+    float px = mv_sx(m, wx);
+    r_rect_grad_v(px - th * 0.5f, sy0 + inset + 1.0f, th,
+                  h - 2.0f * inset - 2.0f, c_top, c_bot);
+  }
+  if (st->handrail) {
+    float ry = mv_sy(m, st->y1);
+    r_line(sx0 - 0.8f * m->z, ry + 1.0f, sx1 + 0.8f * m->z, ry + 1.0f, 2.6f,
+           ir_hex(0x050607, 0.7f * alpha));
+    r_line(sx0 - 0.8f * m->z, ry, sx1 + 0.8f * m->z, ry, 1.9f,
+           ir_hex(0xb2b6b2, 0.82f * alpha));
+  }
+}
+
+static void draw_fire_escape_stairs(const MapView *m, float alpha) {
+  if (alpha <= 0.01f) {
+    return;
+  }
+  IrColor line = ir_hex(0x9a9f9b, 0.86f * alpha);
+  IrColor dim = ir_hex(0x7e837f, 0.80f * alpha);
+  /* Horizontal run: x 592..626, y 214..229 */
+  float hx0 = mv_sx(m, 592.0f), hy0 = mv_sy(m, 214.0f);
+  float hw = 34.0f * m->z, hh = 15.0f * m->z;
+  r_rect(hx0, hy0, hw, hh, ir_hex(0x9a9f9b, 0.10f * alpha));
+  r_rect_outline(hx0, hy0, hw, hh, 1.3f, dim);
+  for (int i = 0; i < 15; i++) {
+    float wx = 594.4f + (float)i * 2.0f;
+    r_line(mv_sx(m, wx), mv_sy(m, 215.6f), mv_sx(m, wx), mv_sy(m, 227.4f),
+           1.35f, line);
+  }
+  /* Landing: x 626..638, y 214..229 */
+  float lx = mv_sx(m, 626.0f), lw = 12.0f * m->z, lh = 15.0f * m->z;
+  r_rect(lx, hy0, lw, lh, ir_hex(0x9a9f9b, 0.12f * alpha));
+  r_rect_outline(lx, hy0, lw, lh, 1.4f, dim);
+  /* Vertical run: x 626..638, y 229..249 */
+  float vy = mv_sy(m, 229.0f), vh = 20.0f * m->z;
+  r_rect(lx, vy, lw, vh, ir_hex(0x9a9f9b, 0.10f * alpha));
+  r_rect_outline(lx, vy, lw, vh, 1.3f, dim);
+  for (int i = 0; i < 9; i++) {
+    float wy = 231.0f + (float)i * 2.0f;
+    r_line(mv_sx(m, 627.5f), mv_sy(m, wy), mv_sx(m, 636.5f), mv_sy(m, wy),
+           1.35f, line);
+  }
+}
+
+static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
+  if (d->floor != g->view_floor) {
+    return;
+  }
+  float ra = g->world.rooms[d->room_a].revealed
+                 ? ir_smoothstep(0.0f, 1.0f, g->world.rooms[d->room_a].reveal)
+                 : 0.0f;
+  float rb = 0.0f;
+  if (d->room_b >= 0 && g->world.rooms[d->room_b].revealed) {
+    rb = ir_smoothstep(0.0f, 1.0f, g->world.rooms[d->room_b].reveal);
+  }
+  float a = ra > rb ? ra : rb;
+  if (d->id == 4) {
+    a = g->world.rooms[6].revealed
+            ? ir_smoothstep(0.0f, 1.0f, g->world.rooms[6].reveal)
+            : 0.0f;
+  }
+  if (a <= 0.01f) {
+    return;
+  }
+  float cx = mv_sx(m, d->x), cy = mv_sy(m, d->y);
+  float len = d->width * m->z;
+  if (len < 10.0f) len = 10.0f;
+  float th = ir_clampf(3.3f * m->z, 5.5f, 9.0f);
+  float w = d->horizontal ? len : th;
+  float h = d->horizontal ? th : len;
+  float x = cx - w * 0.5f, y = cy - h * 0.5f;
+
+  if (d->anim > 0.0f) {
+    float p = d->anim;
+    uint32_t glowc = d->state == DOOR_UNLOCKED ? 0x4b6ed4
+                     : (d->state == DOOR_LOCKED ? 0xd4353a : 0xdddddd);
+    r_round_rect(x - 7.0f * p - 2.0f, y - 7.0f * p - 2.0f, w + 14.0f * p + 4.0f,
+                 h + 14.0f * p + 4.0f, 4.0f, ir_hex(glowc, 0.20f * p * a));
+  }
+  r_round_rect(x - 1.5f, y - 1.5f, w + 3.0f, h + 3.0f, 2.5f,
+               ir_hex(0x07080a, 0.92f * a));
+  if (d->state == DOOR_UNKNOWN) {
+    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x555555, a));
+    r_round_rect(x + 1.1f, y + 1.1f, w - 2.2f, h - 2.2f, 1.5f,
+                 ir_hex(0xc8c8c8, a));
+    if (d->horizontal) {
+      r_rect(x + 2.0f, y + 1.5f, w - 4.0f, 1.4f, ir_hex(0xe8e8e8, 0.7f * a));
+    } else {
+      r_rect(x + 1.5f, y + 2.0f, 1.4f, h - 4.0f, ir_hex(0xe8e8e8, 0.7f * a));
+    }
+  } else if (d->state == DOOR_LOCKED) {
+    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x9b1c20, a));
+    if (d->horizontal) {
+      r_rect(x + 1.5f, y + 1.0f, w - 3.0f, 1.8f, ir_hex(0xd4353a, 0.95f * a));
+      r_rect(x + 1.5f, y + h - 2.4f, w - 3.0f, 1.4f, ir_hex(0x5e0f12, 0.8f * a));
+    } else {
+      r_rect(x + 1.0f, y + 1.5f, 1.8f, h - 3.0f, ir_hex(0xd4353a, 0.95f * a));
+      r_rect(x + w - 2.4f, y + 1.5f, 1.4f, h - 3.0f, ir_hex(0x5e0f12, 0.8f * a));
+    }
+    r_round_rect_outline(x, y, w, h, 2.0f, 1.2f, ir_hex(0x360a0c, 0.9f * a));
+  } else {
+    r_round_rect(x, y, w, h, 2.0f, ir_hex(0x2b49a8, a));
+    if (d->horizontal) {
+      r_rect(x + 1.5f, y + 1.0f, w - 3.0f, 1.8f, ir_hex(0x4b6ed4, 0.95f * a));
+      r_rect(x + 1.5f, y + h - 2.4f, w - 3.0f, 1.4f, ir_hex(0x16265e, 0.8f * a));
+    } else {
+      r_rect(x + 1.0f, y + 1.5f, 1.8f, h - 3.0f, ir_hex(0x4b6ed4, 0.95f * a));
+      r_rect(x + w - 2.4f, y + 1.5f, 1.4f, h - 3.0f, ir_hex(0x16265e, 0.8f * a));
+    }
+    r_round_rect_outline(x, y, w, h, 2.0f, 1.2f, ir_hex(0x0c1638, 0.9f * a));
+  }
+}
+
+static void draw_room_label(const Room *r, const MapView *m) {
+  if (!r->label || !r->revealed || r->reveal <= 0.01f) {
+    return;
+  }
+  FontId f = label_font_for_zoom(m->z);
+  float a = ir_smoothstep(0.0f, 1.0f, r->reveal);
+  float cx = mv_sx(m, r->label_x);
+  float cy = mv_sy(m, r->label_y);
+  char copy[64];
+  snprintf(copy, sizeof(copy), "%s", r->label);
+  char *lines[3];
+  int n = 0;
+  lines[n++] = copy;
+  for (char *p = copy; *p && n < 3; p++) {
+    if (*p == '\n') {
+      *p = '\0';
+      lines[n++] = p + 1;
+    }
+  }
+  float line_h = r_font_line_height(f) * 0.86f;
+  float total = (float)(n - 1) * line_h;
+  for (int i = 0; i < n; i++) {
+    float ty = cy - total * 0.5f + (float)i * line_h -
+               r_font_line_height(f) * 0.5f;
+    r_text_shadow(f, cx, ty, ir_hex(0xe6e6e6, a), IR_ALIGN_CENTER, lines[i]);
+  }
+}
+
+static void draw_facility_map(const Facility *fac, const Game *g,
+                              const MapView *m, float a) {
+  float cx = mv_sx(m, fac->x);
+  float cy = mv_sy(m, fac->y);
+  float s = 36.0f * ir_clampf(sqrtf(m->z / 3.6f), 0.60f, 1.15f);
+  float pulse = 0.5f + 0.5f * sinf(g->time * 2.4f + fac->x * 0.11f);
+  r_circle(cx, cy, s * 0.70f, ir_hex(0x07080a, 0.58f * a));
+  r_circle(cx, cy, s * 0.64f, ir_hex(0xf4f4f0, (0.035f + 0.025f * pulse) * a));
+  r_ring(cx, cy, s * 0.66f, 1.2f, ir_hex(0xf0f0ee, 0.26f * a));
+  if (fac->type == FAC_ITEMBOX) {
+    icon_item_box(cx, cy, s * 0.86f, ir_hex(0xf4f4f0, 0.96f * a),
+                  ir_hex(0x0b0b0d, 0.9f * a));
+  } else {
+    icon_typewriter(cx, cy, s * 0.86f, ir_hex(0xf4f4f0, 0.96f * a),
+                    ir_hex(0x0b0b0d, 0.9f * a));
+  }
+}
+
+static void rot_pt(float lx, float ly, float ang, float cx, float cy, float s,
+                   float *ox, float *oy) {
+  float c = cosf(ang), sn = sinf(ang);
+  *ox = cx + (lx * c - ly * sn) * s;
+  *oy = cy + (lx * sn + ly * c) * s;
+}
+
+static void draw_arrow_chevron(float cx, float cy, float ang, float s,
+                               float scale, IrColor upper, IrColor lower) {
+  float tx, ty, wux, wuy, nx, ny, wlx, wly;
+  rot_pt(15.0f * scale, 0.0f, ang, cx, cy, s, &tx, &ty);
+  rot_pt(-10.0f * scale, -9.0f * scale, ang, cx, cy, s, &wux, &wuy);
+  rot_pt(-4.0f * scale, 0.0f, ang, cx, cy, s, &nx, &ny);
+  rot_pt(-10.0f * scale, 9.0f * scale, ang, cx, cy, s, &wlx, &wly);
+  r_tri(tx, ty, wux, wuy, nx, ny, upper);
+  r_tri(tx, ty, nx, ny, wlx, wly, lower);
+}
+
+static void draw_player_arrow(const Game *g, const MapView *m) {
+  float cx = mv_sx(m, g->px), cy = mv_sy(m, g->py);
+  float s = ir_clampf(1.14f + (m->z - 3.6f) * 0.14f, 0.95f, 1.55f);
+  /* Tiny dark drop shadow (no glow halo) */
+  IrColor shadow = ir_hex(0x000000, 0.36f);
+  draw_arrow_chevron(cx + 0.9f * s, cy + 1.6f * s, g->facing, s, 1.22f,
+                     shadow, shadow);
+  /* Razor-sharp dark backing dart */
+  IrColor outline = ir_hex(0x120e07, 1.0f);
+  draw_arrow_chevron(cx, cy, g->facing, s, 1.22f, outline, outline);
+  /* Two-tone split-wing swept-back chevron */
+  draw_arrow_chevron(cx, cy, g->facing, s, 1.0f,
+                     ir_hex(0xf8df8c, 1.0f), ir_hex(0xcca644, 1.0f));
+}
+
+static void draw_floor_box(float x, float y, float w, float h,
+                           const char *label, bool active, float pulse) {
+  if (active) {
+    if (pulse > 0.0f) {
+      r_round_rect(x - 5.0f, y - 5.0f, w + 10.0f, h + 10.0f, 2.0f,
+                   ir_hex(0xffffff, 0.10f * pulse));
+    }
+    r_rect(x, y, w, h, HX(0x101010));
+    r_rect_outline(x, y, w, h, 1.5f, HX(0xd0d0d0));
+    if (pulse > 0.0f) {
+      r_rect_outline(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 1.0f,
+                     ir_hex(0xffffff, 0.35f * pulse));
+    }
+    r_text_align(F_SEMI_22, x + w * 0.5f,
+                 y + (h - r_font_line_height(F_SEMI_22)) * 0.5f - 1.0f,
+                 HX(0xf0f0ee), IR_ALIGN_CENTER, label);
+  } else {
+    r_rect(x, y, w, h, HXA(0x090909, 0.55f));
+    r_rect_outline(x, y, w, h, 1.0f, HXA(0x444444, 0.8f));
+    r_text_align(F_SEMI_22, x + w * 0.5f,
+                 y + (h - r_font_line_height(F_SEMI_22)) * 0.5f - 1.0f,
+                 HX(0x707070), IR_ALIGN_CENTER, label);
+  }
+}
+
+static void draw_buff_badge(float x, float y) {
+  const float s = 44.0f;
+  r_round_rect(x - 4.0f, y - 4.0f, s + 8.0f, s + 8.0f, 5.0f,
+               ir_hex(0x2e7d32, 0.16f));
+  r_round_rect(x, y, s, s, 3.0f, HX(0x2e7d32));
+  r_round_rect_outline(x, y, s, s, 3.0f, 2.0f, HXA(0x6fbf73, 0.95f));
+  icon_shield(x + s * 0.5f, y + s * 0.5f, s * 0.78f, HX(0xc8e6c9),
+              HX(0x2e7d32));
+}
+
+static void draw_callout(const Game *g, const MapView *m) {
+  float tx = mv_sx(m, g->near_wx);
+  float ty = mv_sy(m, g->near_wy);
+  const char *key = "F / Enter";
+  const char *label = g->near_action;
+  const float kh = 24.0f;
+  const FontId kf = F_SEMI_14;
+  const FontId lf = F_REG_18;
+  float kw = keycap_w(kf, key, kh);
+  float tw = r_text_width(lf, label);
+  float bw = 11.0f + kw + 9.0f + tw + 13.0f;
+  float bh = 40.0f;
+  float bx = tx + 34.0f;
+  float by = ty - bh * 0.5f;
+  if (bx + bw > m->lw - 24.0f) {
+    bx = tx - 34.0f - bw;
+  }
+  bx = ir_clampf(bx, 20.0f, m->lw - 20.0f - bw);
+  by = ir_clampf(by, 60.0f, m->lh - 150.0f);
+
+  /* Target reticle dot */
+  r_circle(tx, ty, 4.6f, HXA(0x0b0b0d, 0.85f));
+  r_ring(tx, ty, 5.0f, 1.5f, HXA(0xe4e4e0, 0.95f));
+  /* Connector line */
+  float ex = (tx < bx) ? bx : (tx > bx + bw ? bx + bw : ir_clampf(tx, bx + 10.0f, bx + bw - 10.0f));
+  float ey = by + bh * 0.5f;
+  r_line(tx, ty, ex, ey, 1.2f, HXA(0xe4e4e0, 0.5f));
+  /* Callout box */
+  r_round_rect(bx - 2.0f, by - 2.0f, bw + 4.0f, bh + 4.0f, 3.0f,
+               ir_hex(0xffffff, 0.05f));
+  r_round_rect(bx, by, bw, bh, 2.0f, HXA(0x0a0a0c, 0.9f));
+  r_round_rect_outline(bx, by, bw, bh, 2.0f, 1.3f, HXA(0xd4d4d0, 0.95f));
+  draw_keycap(bx + 10.0f, by + bh * 0.5f, key, kf, kh, 1.0f);
+  r_text(lf, bx + 10.0f + kw + 9.0f,
+         by + (bh - r_font_line_height(lf)) * 0.5f, HX(0xf0f0ee), label);
+}
+
+static void draw_map_prompt_bar(float lw) {
+  static const UiHint hints[] = {
+    { "WASD", "Move" },
+    { "Shift", "Run" },
+    { "F / Enter", "Interact" },
+    { "Tab / I", "Items" },
+    { "O", "Files" },
+    { "Scroll", "Zoom" },
+    { "R", "Reset View" },
+    { "Esc", "Pause" }
+  };
+  draw_hints_centered(hints, 8, lw * 0.5f, 1046.0f, 26.0f, F_SEMI_13,
+                      F_REG_18, 18.0f, 1.0f);
+}
+
+static void draw_map_hud(const Game *g, const MapView *m) {
+  float lw = m->lw, lh = m->lh;
+  /* Subtle floor transition flash */
+  if (g->floor_flash_t > 0.0f) {
+    float f = g->floor_flash_t;
+    r_rect(0.0f, 0.0f, lw, lh, ir_hex(0xffffff, 0.055f * f * f));
+  }
+  draw_navbar(g, lw, 1);
+
+  /* Floor selector (revealed after B1 is discovered) */
+  if (g->b1_discovered) {
+    float bw = 54.0f, bh = 40.0f;
+    float bx = lw - 108.0f;
+    float y1 = 506.0f, y2 = 554.0f;
+    float pulse1 = (g->floor_flash_t > 0.0f && g->floor_flash_to == FLOOR_1F)
+                       ? g->floor_flash_t : 0.0f;
+    float pulse2 = (g->floor_flash_t > 0.0f && g->floor_flash_to == FLOOR_B1)
+                       ? g->floor_flash_t : 0.0f;
+    draw_floor_box(bx, y1, bw, bh, "1F", g->view_floor == FLOOR_1F, pulse1);
+    draw_floor_box(bx, y2, bw, bh, "B1", g->view_floor == FLOOR_B1, pulse2);
+    if (g->floor_flash_t > 0.0f) {
+      char txt[32];
+      snprintf(txt, sizeof(txt), "%s > %s",
+               g->floor_flash_from == FLOOR_1F ? "1F" : "B1",
+               g->floor_flash_to == FLOOR_1F ? "1F" : "B1");
+      float a = ir_smoothstep(0.0f, 1.0f, g->floor_flash_t);
+      r_text_shadow(F_SEMI_22, bx - 18.0f, 520.0f,
+                    ir_hex(0xf4f4f0, a), IR_ALIGN_RIGHT, txt);
+    }
+  }
+
+  /* Legend */
+  const char *l1 = "Currently Searching";
+  const char *l2 = "Search Completed";
+  float w1 = r_text_width(F_REG_17, l1);
+  float w2 = r_text_width(F_REG_17, l2);
+  float total = 18.0f + 10.0f + w1 + 40.0f + 18.0f + 10.0f + w2;
+  float x = lw * 0.5f - total * 0.5f;
+  float ly = 958.0f;
+  r_round_rect(lw * 0.5f - total * 0.5f - 22.0f, ly - 9.0f, total + 44.0f, 36.0f, 4.0f,
+               ir_rgb(0.016f, 0.016f, 0.020f, 0.58f));
+  r_rect(x, ly, 18.0f, 18.0f, HX(0x6e1c21));
+  r_rect_outline(x, ly, 18.0f, 18.0f, 1.0f, HXA(0xa64a4f, 0.9f));
+  r_text(F_REG_17, x + 28.0f, ly - 2.0f, HX(0xd6d6d4), l1);
+  x += 18.0f + 10.0f + w1 + 40.0f;
+  r_rect(x, ly, 18.0f, 18.0f, HX(0x254b60));
+  r_rect_outline(x, ly, 18.0f, 18.0f, 1.0f, HXA(0x4f86a0, 0.9f));
+  r_text(F_REG_17, x + 28.0f, ly - 2.0f, HX(0xd6d6d4), l2);
+
+  /* Defense buff badge */
+  if (g->buff_timer > 0.0f) {
+    draw_buff_badge(lw - 86.0f, 902.0f);
+  }
+  /* Proximity callout */
+  if (g->near_kind != NEAR_NONE) {
+    draw_callout(g, m);
+  }
+  draw_map_prompt_bar(lw);
+}
+
+static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
+  MapView m;
+  m.z = g->zoom;
+  m.ox = lw * 0.5f + g->pan_x - g->cam_x * g->zoom;
+  m.oy = lh * 0.5f + g->pan_y - g->cam_y * g->zoom;
+  m.lw = lw;
+  m.lh = lh;
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+
+  draw_map_grid(&m);
+
+  /* Pass A: room fills, bevels */
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor != vf || !r->revealed || r->reveal <= 0.001f) {
+      continue;
+    }
+    IrColor center, edge;
+    float a;
+    room_colors(r, &center, &edge, &a);
+    draw_room_fill(r, &m, center);
+  }
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor != vf || !r->revealed || r->reveal <= 0.001f) {
+      continue;
+    }
+    IrColor center, edge;
+    float a;
+    room_colors(r, &center, &edge, &a);
+    draw_room_bevel(r, &m, edge);
+  }
+
+  /* Pass B: stairs, walls, extra walls, doors */
+  for (int s = 0; s < STAIR_COUNT; s++) {
+    const StairGraphic *st = &w->stairs[s];
+    if (st->floor != vf) continue;
+    const Room *r = &w->rooms[st->room_id];
+    if (!r->revealed || r->reveal <= 0.001f) continue;
+    draw_stair_graphic(st, &m, ir_smoothstep(0.0f, 1.0f, r->reveal));
+  }
+  if (w->rooms[4].floor == vf && w->rooms[4].revealed && w->rooms[4].reveal > 0.001f) {
+    draw_fire_escape_stairs(&m, ir_smoothstep(0.0f, 1.0f, w->rooms[4].reveal));
+  }
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor != vf) continue;
+    draw_room_walls(g, r, &m);
+  }
+  draw_extra_walls(g, w, &m);
+  for (int i = 0; i < DOOR_COUNT; i++) {
+    draw_map_door(g, &m, &w->doors[i]);
+  }
+
+  /* Reticle at Claire */
+  if (vf == g->player_floor) {
+    float psx = mv_sx(&m, g->px);
+    float psy = mv_sy(&m, g->py);
+    r_rect(0.0f, psy - 0.5f, lw, 1.0f, ir_hex(0xffffff, 0.22f));
+    r_rect(psx - 0.5f, 0.0f, 1.0f, lh, ir_hex(0xffffff, 0.22f));
+    r_ring(psx, psy, 14.0f, 1.3f, ir_hex(0xcccccc, 0.5f));
+  }
+
+  /* Items */
+  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    const WorldItem *it = &w->items[i];
+    if (it->collected || it->floor != vf) continue;
+    const Room *r = &w->rooms[it->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
+    float cx = mv_sx(&m, it->x), cy = mv_sy(&m, it->y);
+    if (cx < -30.0f || cx > lw + 30.0f || cy < -30.0f || cy > lh + 30.0f) {
+      continue;
+    }
+    float size = 20.0f * ir_clampf(sqrtf(m.z / 3.6f), 0.55f, 1.30f);
+    size *= 1.0f + 0.035f * sinf(g->time * 3.0f + (float)it->id * 1.7f);
+    draw_item_shape(it->item, cx, cy, size, a, true);
+  }
+
+  /* Facilities */
+  for (int i = 0; i < FACILITY_COUNT; i++) {
+    const Facility *fac = &w->facilities[i];
+    if (fac->floor != vf) continue;
+    const Room *r = &w->rooms[fac->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
+    draw_facility_map(fac, g, &m, a);
+  }
+
+  /* Room labels (drawn over fills and icons for legibility) */
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor == vf) {
+      draw_room_label(r, &m);
+    }
+  }
+
+  /* Player arrow */
+  if (vf == g->player_floor) {
+    draw_player_arrow(g, &m);
+  }
+
+  if (show_hud) {
+    /* Soft top/bottom backdrops keep HUD chrome legible over scrolling rooms. */
+    r_rect_grad_v(0.0f, 0.0f, lw, 220.0f, ir_hex(0x040405, 0.94f),
+                  ir_hex(0x040405, 0.0f));
+    r_rect_grad_v(0.0f, lh - 115.0f, lw, 115.0f, ir_hex(0x040405, 0.0f),
+                  ir_hex(0x040405, 0.94f));
+    draw_map_hud(g, &m);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Items screen                                                        */
+/* ------------------------------------------------------------------ */
+
+static void draw_action_menu(const Game *g) {
+  int acts[6];
+  int n = game_item_actions(&g->inv[g->items_sel], acts);
+  if (n <= 0) {
+    return;
+  }
+  float w = 206.0f;
+  float row_h = 42.0f;
+  float x = GRID_X + 380.0f + 16.0f;
+  int row = g->items_sel / 4;
+  float y = GRID_Y + (float)row * (SLOT_SZ + SLOT_GAP);
+  float h = (float)n * row_h + 10.0f;
+  int sel = g->action_sel;
+  if (sel < 0 || sel >= n) sel = 0;
+  r_round_rect(x - 4.0f, y - 4.0f, w + 8.0f, h + 8.0f, 4.0f,
+               ir_rgb(0.0f, 0.0f, 0.0f, 0.35f));
+  r_round_rect_grad(x, y, w, h, 3.0f, ir_hex(0x151517, 0.97f),
+                    ir_hex(0x0b0b0d, 0.97f));
+  r_round_rect_outline(x, y, w, h, 3.0f, 1.4f, ir_hex(0x55555a, 0.95f));
+  for (int i = 0; i < n; i++) {
+    float ry = y + 5.0f + (float)i * row_h;
+    bool is_sel = (i == sel);
+    if (is_sel) {
+      r_round_rect(x + 4.0f, ry, w - 8.0f, row_h - 2.0f, 2.0f,
+                   ir_hex(0xffffff, 0.06f));
+      r_round_rect_grad(x + 4.0f, ry, w - 8.0f, row_h - 2.0f, 2.0f,
+                        ir_hex(0x3a3a3a, 1.0f), ir_hex(0x222222, 1.0f));
+      r_round_rect_outline(x + 4.0f, ry, w - 8.0f, row_h - 2.0f, 2.0f, 2.0f,
+                           ir_hex(0xe6e6e0, 1.0f));
+      r_tri(x + 15.0f, ry + row_h * 0.5f - 5.0f, x + 24.0f, ry + row_h * 0.5f,
+            x + 15.0f, ry + row_h * 0.5f + 5.0f, ir_hex(0xe6e6e0, 1.0f));
+    }
+    r_text(F_REG_20, x + 30.0f,
+           ry + (row_h - 2.0f - r_font_line_height(F_REG_20)) * 0.5f - 1.0f,
+           is_sel ? ir_hex(0xf4f4f0, 1.0f) : ir_hex(0xb8b8b6, 1.0f),
+           game_action_name(acts[i]));
+  }
+}
+
+static void draw_quick_slots(const Game *g) {
+  const ItemStack *slots[4] = { NULL, NULL, NULL, NULL }; /* up, down, left, right */
+  for (int i = 0; i < INV_SLOTS; i++) {
+    const ItemStack *st = &g->inv[i];
+    if (st->id == ITEM_NONE || !st->equipped) continue;
+    if (st->id == ITEM_SLS60) {
+      slots[0] = st;
+    } else if (st->id == ITEM_QUICKDRAW) {
+      slots[1] = st;
+    } else if (st->id == ITEM_COMBAT_KNIFE) {
+      slots[2] = st;
+    } else if (st->id == ITEM_HAND_GRENADE) {
+      slots[3] = st;
+    } else if (st->id == ITEM_SAMURAI_EDGE) {
+      if (!slots[0]) slots[0] = st;
+    }
+  }
+  ItemStack empty;
+  empty.id = ITEM_NONE;
+  empty.count = 0;
+  empty.equipped = false;
+  empty.used = false;
+  float cx = QUICK_CX, cy = QUICK_CY;
+  float pos[4][2] = {
+    { cx - SLOT_SZ * 0.5f, 272.0f },
+    { cx - SLOT_SZ * 0.5f, 506.0f },
+    { 784.0f, cy - SLOT_SZ * 0.5f },
+    { 1020.0f, cy - SLOT_SZ * 0.5f }
+  };
+  for (int k = 0; k < 4; k++) {
+    draw_slot(g, pos[k][0], pos[k][1], slots[k] ? slots[k] : &empty,
+              SLOT_NORMAL, false, 1.0f);
+  }
+  icon_dpad(cx, cy, 34.0f, ir_hex(0xb8b8b6, 0.95f), HX(0x0b0b0d));
+}
+
+static void draw_items_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.92f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  draw_navbar(g, lw, 0);
+  draw_ecg(g, 64.0f, 712.0f, 380.0f, 200.0f);
+  draw_quick_slots(g);
+
+  for (int i = 0; i < INV_SLOTS; i++) {
+    SlotState st = SLOT_NORMAL;
+    if (g->combine_mode) {
+      if (i == g->combine_src) {
+        st = SLOT_SOURCE;
+      } else if (game_combine_valid(g, g->combine_src, i)) {
+        st = SLOT_COMBINE_VALID;
+      } else if (g->inv[i].id != ITEM_NONE) {
+        st = SLOT_COMBINE_INVALID;
+      }
+    } else if (i == g->items_sel) {
+      st = SLOT_SELECTED;
+    }
+    float x = GRID_X + (float)(i % 4) * (SLOT_SZ + SLOT_GAP);
+    float y = GRID_Y + (float)(i / 4) * (SLOT_SZ + SLOT_GAP);
+    draw_slot(g, x, y, &g->inv[i], st, true, 1.0f);
+  }
+
+  if (g->action_open && !g->combine_mode && !g->confirm_discard) {
+    draw_action_menu(g);
+  }
+
+  const ItemStack *dst = &g->inv[g->items_sel];
+  if (g->combine_mode && dst->id == ITEM_NONE) {
+    dst = &g->inv[g->combine_src];
+  }
+  draw_item_desc(g, dst, DESC_X, DESC_Y, DESC_W, 1.0f,
+                 g->examine_t > 0.0f && !g->action_open && !g->combine_mode);
+
+  const char *hint = NULL;
+  if (g->combine_mode) {
+    hint = "Combine items.";
+    r_text_align(F_REG_16, lw * 0.5f, 974.0f, ir_hex(0x9a9c9c, 1.0f),
+                 IR_ALIGN_CENTER, "Select an item to combine with.");
+  } else if (g->action_open && !g->confirm_discard) {
+    int acts[6];
+    int n = game_item_actions(&g->inv[g->items_sel], acts);
+    if (n > 0) {
+      int sel = g->action_sel;
+      if (sel < 0 || sel >= n) sel = 0;
+      hint = game_action_hint(acts[sel]);
+    }
+  } else if (g->examine_t > 0.0f) {
+    hint = "Examine item.";
+  }
+  if (hint) {
+    r_text_align(F_REG_20, lw * 0.5f, 948.0f, ir_hex(0xe6e6e2, 1.0f),
+                 IR_ALIGN_CENTER, hint);
+  }
+
+  static const UiHint hints[] = {
+    { "Enter", "Confirm" }, { "Esc / Backspace", "Cancel" }
+  };
+  draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
+
+  if (g->confirm_discard) {
+    r_set_global_alpha(1.0f);
+    draw_confirm_modal(g, lw, lh, "Discarded items cannot be recovered.",
+                       "Discard item?",
+                       g->discard_choice);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Files screen                                                        */
+/* ------------------------------------------------------------------ */
+
+static void draw_files_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.92f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  draw_navbar(g, lw, 0);
+
+  int list[MAX_WORLD_FILES];
+  int n = 0;
+  int nfiles = file_def_count();
+  for (int i = 0; i < nfiles && n < MAX_WORLD_FILES; i++) {
+    if (g->file_acquired[i]) list[n++] = i;
+  }
+  float x0 = 64.0f, y0 = 280.0f, row_h = 64.0f, w = 552.0f;
+  for (int pos = 0; pos < n; pos++) {
+    int fid = list[pos];
+    const FileDef *fd = file_def(fid);
+    if (!fd) continue;
+    bool sel = (fid == g->files_sel);
+    float ry = y0 + (float)pos * row_h;
+    if (sel) {
+      r_round_rect_outline(x0 - 4.0f, ry + 2.0f - 4.0f, w + 8.0f, row_h - 4.0f + 8.0f,
+                           4.0f, 1.4f, ir_hex(0xffffff, 0.07f));
+      r_round_rect_grad(x0, ry + 2.0f, w, row_h - 4.0f, 2.0f,
+                        ir_hex(0x3a3a3a, 1.0f), ir_hex(0x1e1e1e, 1.0f));
+      r_round_rect_outline(x0, ry + 2.0f, w, row_h - 4.0f, 2.0f, 2.0f,
+                           ir_hex(0xe6e6e0, 1.0f));
+    } else if ((pos & 1) == 1) {
+      r_rect(x0, ry + 2.0f, w, row_h - 4.0f, ir_hex(0xffffff, 0.022f));
+    }
+    icon_doc(x0 + 30.0f, ry + row_h * 0.5f, 22.0f,
+             sel ? ir_hex(0xf0f0ec, 0.95f) : ir_hex(0x9a9a98, 0.9f));
+    r_text(F_SEMI_20, x0 + 56.0f, ry + 11.0f,
+           sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0xd0d0ce, 1.0f), fd->title);
+    r_text(F_REG_14, x0 + 56.0f, ry + 38.0f, ir_hex(0x8e908f, 1.0f),
+           fd->location);
+    if (g->file_unread[fid]) {
+      r_circle(x0 + w - 24.0f, ry + row_h * 0.5f, 4.6f, ir_hex(0xf4f4f0, 0.18f));
+      r_circle(x0 + w - 24.0f, ry + row_h * 0.5f, 3.2f, HX(0xf4f4f0));
+    }
+  }
+  if (n == 0) {
+    r_text(F_REG_18, x0 + 16.0f, y0 + 14.0f, ir_hex(0x8e908f, 1.0f),
+           "No files.");
+  }
+  r_rect(646.0f, 280.0f, 1.0f, 660.0f, ir_hex(0xffffff, 0.18f));
+
+  const FileDef *fd = file_def(g->files_sel);
+  if (fd) {
+    r_text(F_SEMI_28, 690.0f, 274.0f, ir_hex(0xf4f4f0, 1.0f), fd->title);
+    r_text(F_REG_16, 690.0f, 314.0f, ir_hex(0x8e908f, 1.0f), fd->location);
+    r_rect_grad_h(690.0f, 344.0f, 1060.0f, 1.0f, ir_hex(0xffffff, 0.28f),
+                  ir_hex(0xffffff, 0.04f));
+    int nlines = wrap_file_body(g->files_sel);
+    int pages = (nlines + FILE_LINES_PER_PAGE - 1) / FILE_LINES_PER_PAGE;
+    if (pages < 1) pages = 1;
+    int page = g->files_page;
+    if (page < 0) page = 0;
+    if (page > pages - 1) page = pages - 1;
+    int start = page * FILE_LINES_PER_PAGE;
+    for (int i = 0; i < FILE_LINES_PER_PAGE && start + i < nlines; i++) {
+      if (s_wrap_lines[start + i][0] != '\0') {
+        r_text(F_REG_20, 690.0f, 364.0f + (float)i * 31.0f,
+               ir_hex(0xe2e2e0, 1.0f), s_wrap_lines[start + i]);
+      }
+    }
+    char pg[48];
+    snprintf(pg, sizeof(pg), "Page %d / %d", page + 1, pages);
+    r_text_align(F_REG_16, 1750.0f, 950.0f, ir_hex(0xa8a8a6, 1.0f),
+                 IR_ALIGN_RIGHT, pg);
+  }
+
+  static const UiHint hints[] = {
+    { "Up / Down", "Select" },
+    { "Left / Right", "Page" },
+    { "Esc / Tab", "Close" }
+  };
+  draw_hints_right(hints, 3, lw - 64.0f, 1044.0f, 1.0f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Item Box screen                                                     */
+/* ------------------------------------------------------------------ */
+
+static void draw_itembox_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.92f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  draw_navbar(g, lw, 2);
+
+  const float tx = 110.0f, ty = 300.0f, tw = 800.0f, rh = 56.0f;
+  r_text(F_REG_15, tx, 274.0f, ir_hex(0x8e908f, 1.0f), "ITEM BOX");
+  r_text(F_REG_15, GRID_X, 274.0f, ir_hex(0x8e908f, 1.0f), "INVENTORY");
+
+  r_round_rect_grad(tx - 2.0f, ty - 2.0f, tw + 4.0f, 10.0f * rh + 4.0f, 2.0f,
+                    ir_hex(0x121214, 0.55f), ir_hex(0x0a0a0c, 0.55f));
+  for (int r = 0; r <= 10; r++) {
+    float y = ty + (float)r * rh;
+    r_rect(tx, y, tw, 1.0f,
+           ir_hex(0xffffff, (r == 0 || r == 10) ? 0.24f : 0.11f));
+  }
+  r_rect(tx + 86.0f, ty, 1.0f, 10.0f * rh, ir_hex(0xffffff, 0.10f));
+  r_rect(tx + 690.0f, ty, 1.0f, 10.0f * rh, ir_hex(0xffffff, 0.10f));
+
+  for (int vis = 0; vis < 10; vis++) {
+    int idx = g->box_scroll + vis;
+    if (idx >= g->box_count) break;
+    float ry = ty + (float)vis * rh;
+    bool sel = (g->box_side == 1 && idx == g->box_sel_row);
+    if (sel) {
+      r_round_rect(tx - 8.0f, ry + 2.0f, tw + 16.0f, rh - 4.0f, 3.0f,
+                   ir_hex(0xffffff, 0.06f));
+      r_round_rect_grad(tx - 4.0f, ry + 2.0f, tw + 8.0f, rh - 4.0f, 2.0f,
+                        ir_hex(0x3a3a3a, 1.0f), ir_hex(0x202020, 1.0f));
+      r_round_rect_outline(tx - 4.0f, ry + 2.0f, tw + 8.0f, rh - 4.0f, 2.0f,
+                           2.2f, ir_hex(0xe6e6e0, 1.0f));
+    }
+    const ItemStack *e = &g->box[idx];
+    const ItemDef *d = item_def(e->id);
+    if (!d) continue;
+    draw_item_shape(e->id, tx + 45.0f, ry + rh * 0.5f, 34.0f, 1.0f, false);
+    r_text(F_REG_20, tx + 104.0f,
+           ry + (rh - r_font_line_height(F_REG_20)) * 0.5f - 1.0f,
+           sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0xe2e2e0, 1.0f), d->name);
+    if (d->show_count) {
+      char cnt[16];
+      snprintf(cnt, sizeof(cnt), "%d", e->count);
+      IrColor cc;
+      if (e->count == 0) {
+        cc = ir_hex(0xd03a3a, 1.0f);
+      } else if (d->weapon) {
+        cc = ir_hex(0x7ad47a, 1.0f);
+      } else {
+        cc = ir_hex(0xe2e2e0, 1.0f);
+      }
+      r_text_align(F_SEMI_20, tx + tw - 22.0f,
+                   ry + (rh - r_font_line_height(F_SEMI_20)) * 0.5f - 1.0f,
+                   cc, IR_ALIGN_RIGHT, cnt);
+    }
+    if (e->used) {
+      draw_check(tx + 45.0f + 15.0f, ry + rh * 0.5f + 14.0f, 1.0f, 1.0f);
+    }
+  }
+  if (g->box_count > 10) {
+    float track_x = tx + tw - 8.0f;
+    float track_y = ty + 4.0f;
+    float track_h = 10.0f * rh - 8.0f;
+    r_rect(track_x, track_y, 3.0f, track_h, ir_hex(0xffffff, 0.08f));
+    float thumb_h = track_h * 10.0f / (float)g->box_count;
+    float thumb_y = track_y + track_h * (float)g->box_scroll / (float)g->box_count;
+    r_rect(track_x, thumb_y, 3.0f, thumb_h, ir_hex(0xffffff, 0.45f));
+  }
+
+  for (int i = 0; i < INV_SLOTS; i++) {
+    SlotState st = (g->box_side == 0 && i == g->box_sel_inv) ? SLOT_SELECTED
+                                                             : SLOT_NORMAL;
+    float x = GRID_X + (float)(i % 4) * (SLOT_SZ + SLOT_GAP);
+    float y = 300.0f + (float)(i / 4) * (SLOT_SZ + SLOT_GAP);
+    draw_slot(g, x, y, &g->inv[i], st, true, 1.0f);
+  }
+
+  const ItemStack *focus = NULL;
+  if (g->box_side == 1) {
+    if (g->box_count > 0 && g->box_sel_row >= 0 &&
+        g->box_sel_row < g->box_count) {
+      focus = &g->box[g->box_sel_row];
+    }
+  } else {
+    focus = &g->inv[g->box_sel_inv];
+  }
+  draw_item_desc(g, focus, DESC_X, 530.0f, DESC_W, 1.0f, false);
+
+  r_text_align(F_REG_20, lw * 0.5f, 970.0f, ir_hex(0xe2e2e0, 1.0f),
+               IR_ALIGN_CENTER, g->box_side == 0 ? "Select an item to store."
+                                                 : "Select an item to take out.");
+  static const UiHint hints[] = {
+    { "Tab", "Switch Side" },
+    { "Enter", "Confirm" },
+    { "Esc", "Close" }
+  };
+  draw_hints_right(hints, 3, lw - 64.0f, 1044.0f, 1.0f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Use Item screen                                                     */
+/* ------------------------------------------------------------------ */
+
+static void draw_useitem_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.88f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  draw_navbar(g, lw, 3);
+
+  const char *title = "Typewriter";
+  const char *sub1 = "Use an Ink Ribbon to save your progress.";
+  const char *sub2 = "Select the item to use.";
+  ItemId req = ITEM_INK_RIBBON;
+  if (g->use_ctx == USE_DOOR2) {
+    title = "Courtyard Wire Fence Gate";
+    sub1 = "The wire fence gate is locked.";
+    sub2 = "Select the key item to use.";
+    req = ITEM_COURTYARD_KEY;
+  } else if (g->use_ctx == USE_DOOR10) {
+    title = "Chained Door";
+    sub1 = "A heavy chain holds this door shut.";
+    sub2 = "Select the key item to use.";
+    req = ITEM_CUTTING_TOOL;
+  }
+
+  r_round_rect_grad(120.0f, 280.0f, 640.0f, 580.0f, 4.0f,
+                    ir_hex(0x121214, 0.55f), ir_hex(0x0a0a0c, 0.55f));
+  r_round_rect_outline(120.0f, 280.0f, 640.0f, 580.0f, 4.0f, 1.3f,
+                       ir_hex(0x3c3c40, 0.85f));
+  r_text(F_SEMI_30, 160.0f, 310.0f, ir_hex(0xf2f2ee, 1.0f), title);
+  r_text(F_REG_18, 160.0f, 360.0f, ir_hex(0xb8b8b6, 1.0f), sub1);
+  r_text(F_REG_18, 160.0f, 388.0f, ir_hex(0xb8b8b6, 1.0f), sub2);
+  r_rect_grad_h(160.0f, 428.0f, 560.0f, 1.0f, ir_hex(0xffffff, 0.25f),
+                ir_hex(0xffffff, 0.04f));
+
+  r_circle(440.0f, 562.0f, 96.0f, ir_hex(0x08090a, 0.55f));
+  r_ring(440.0f, 562.0f, 96.0f, 1.3f, ir_hex(0xf0f0ee, 0.18f));
+  if (req == ITEM_INK_RIBBON) {
+    icon_typewriter(440.0f, 562.0f, 170.0f, ir_hex(0xf2f2ee, 0.95f),
+                    ir_hex(0x0b0b0d, 0.9f));
+  } else {
+    icon_keyhole(440.0f, 562.0f, 172.0f, ir_hex(0xf2f2ee, 0.95f));
+  }
+
+  int slot = game_find_item_slot(g, req);
+  const char *req_name = req == ITEM_COURTYARD_KEY ? "Courtyard Key"
+                         : (req == ITEM_CUTTING_TOOL ? "Cutting Tool"
+                                                     : "Ink Ribbon");
+  char status[128];
+  if (slot >= 0) {
+    snprintf(status, sizeof(status), "%s: in inventory (%d)", req_name,
+             g->inv[slot].count);
+  } else {
+    snprintf(status, sizeof(status), "%s: not in inventory", req_name);
+  }
+  r_circle(175.0f, 728.0f, 5.0f,
+           slot >= 0 ? ir_hex(0x7ad47a, 1.0f) : ir_hex(0xd03a3a, 1.0f));
+  r_text(F_REG_18, 190.0f, 717.0f,
+         slot >= 0 ? ir_hex(0xd8e8d8, 1.0f) : ir_hex(0xd8b0b0, 1.0f), status);
+  r_text(F_REG_15, 160.0f, 782.0f, ir_hex(0x8e908f, 1.0f),
+         "Choose an item from your inventory.");
+
+  for (int i = 0; i < INV_SLOTS; i++) {
+    SlotState st = (i == g->use_sel) ? SLOT_SELECTED : SLOT_NORMAL;
+    float x = GRID_X + (float)(i % 4) * (SLOT_SZ + SLOT_GAP);
+    float y = GRID_Y + (float)(i / 4) * (SLOT_SZ + SLOT_GAP);
+    draw_slot(g, x, y, &g->inv[i], st, true, 1.0f);
+  }
+  draw_item_desc(g, &g->inv[g->use_sel], DESC_X, DESC_Y, DESC_W, 1.0f, false);
+
+  static const UiHint hints[] = {
+    { "Enter", "Confirm" }, { "Esc", "Cancel" }
+  };
+  draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pickup screen                                                       */
+/* ------------------------------------------------------------------ */
+
+static void draw_pickup_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.90f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  draw_navbar(g, lw, 0);
+  if (g->pickup_item < 0 || g->pickup_item >= WORLD_ITEM_COUNT) {
+    return;
+  }
+  const WorldItem *it = &g->world.items[g->pickup_item];
+  const ItemDef *d = item_def(it->item);
+  if (!d) {
+    return;
+  }
+  float cx = 520.0f, cy = 480.0f;
+  draw_radial_glow(cx, cy, 230.0f, d->color, 0.22f, 12);
+  draw_item_shape(it->item, cx, cy, 166.0f, 1.0f, false);
+  if (d->show_count && it->count > 0) {
+    char cnt[24];
+    snprintf(cnt, sizeof(cnt), "x%d", it->count);
+    r_text_shadow(F_SEMI_24, cx + 78.0f, cy + 62.0f, ir_hex(0xf4f4f0, 1.0f),
+                  IR_ALIGN_LEFT, cnt);
+  }
+
+  r_text(F_REG_15, GRID_X, 204.0f, ir_hex(0x8e908f, 1.0f), "INVENTORY");
+  int target = game_inv_target_slot(g, it->item, it->count);
+  ItemStack preview[INV_SLOTS];
+  memcpy(preview, g->inv, sizeof(preview));
+  if (target >= 0) {
+    if (preview[target].id == it->item) {
+      preview[target].count += it->count;
+    } else {
+      preview[target].id = it->item;
+      preview[target].count = it->count;
+      preview[target].equipped = false;
+      preview[target].used = false;
+    }
+  }
+  for (int i = 0; i < INV_SLOTS; i++) {
+    SlotState st = (i == target) ? SLOT_TARGET : SLOT_NORMAL;
+    float x = GRID_X + (float)(i % 4) * (SLOT_SZ + SLOT_GAP);
+    float y = GRID_Y + (float)(i / 4) * (SLOT_SZ + SLOT_GAP);
+    draw_slot(g, x, y, &preview[i], st, true, 1.0f);
+  }
+  if (target < 0) {
+    r_text(F_SEMI_18, GRID_X, GRID_Y + 2.0f * SLOT_SZ + SLOT_GAP + 16.0f,
+           ir_hex(0xd85a5a, 1.0f), "Inventory is full.");
+  }
+  ItemStack desc_item;
+  desc_item.id = it->item;
+  desc_item.count = it->count;
+  desc_item.equipped = false;
+  desc_item.used = false;
+  draw_item_desc(g, &desc_item, DESC_X, DESC_Y, DESC_W, 1.0f, false);
+
+  static const UiHint hints[] = {
+    { "Enter / F", "Confirm" }, { "Esc", "Cancel" }
+  };
+  draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Save screen                                                         */
+/* ------------------------------------------------------------------ */
+
+static void draw_save_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.91f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  r_text_align(F_SEMI_56, lw * 0.5f, 86.0f, ir_hex(0xf4f4f0, 1.0f),
+               IR_ALIGN_CENTER, "SAVE");
+
+  float tw = 1000.0f;
+  float x0 = lw * 0.5f - tw * 0.5f;
+  float x1 = x0 + tw;
+  r_text(F_REG_16, x0 + 14.0f, 206.0f, ir_hex(0xb8b8b6, 1.0f), "STORY");
+  r_text(F_REG_16, x0 + 230.0f, 206.0f, ir_hex(0xb8b8b6, 1.0f), "GAME MODE");
+  r_text(F_REG_16, x0 + 386.0f, 206.0f, ir_hex(0xb8b8b6, 1.0f), "SAVES");
+  r_text(F_REG_16, x0 + 480.0f, 206.0f, ir_hex(0xb8b8b6, 1.0f), "AREA");
+  r_text_align(F_REG_16, x1 - 10.0f, 206.0f, ir_hex(0xb8b8b6, 1.0f),
+               IR_ALIGN_RIGHT, "LAST SAVED");
+  r_rect(x0, 238.0f, tw, 1.2f, ir_hex(0xffffff, 0.42f));
+
+  float ry0 = 248.0f, rh = 68.0f;
+  for (int i = 0; i < SAVE_SLOTS; i++) {
+    float ry = ry0 + (float)i * rh;
+    bool sel = (i == g->save_sel);
+    if (sel) {
+      r_round_rect_outline(x0 - 4.0f, ry + 2.0f - 4.0f, tw + 8.0f, rh - 4.0f + 8.0f,
+                           4.0f, 1.4f, ir_hex(0xffffff, 0.07f));
+      r_round_rect_grad(x0, ry + 2.0f, tw, rh - 4.0f, 2.0f,
+                        ir_hex(0x3a3a3a, 1.0f), ir_hex(0x222222, 1.0f));
+      r_round_rect_outline(x0, ry + 2.0f, tw, rh - 4.0f, 2.0f, 2.2f,
+                           ir_hex(0xe6e6e0, 1.0f));
+    } else if (i & 1) {
+      r_rect(x0, ry, tw, rh, ir_hex(0xffffff, 0.018f));
+    }
+    r_rect(x0, ry + rh - 0.5f, tw, 1.0f, ir_hex(0xffffff, 0.14f));
+
+    /* Portrait tile */
+    float px = x0 + 12.0f, py = ry + 11.0f, pw = 36.0f, ph = 46.0f;
+    r_round_rect(px, py, pw, ph, 2.0f,
+                 sel ? ir_hex(0x2a2a2c, 1.0f) : ir_hex(0x1a1a1c, 0.9f));
+    r_round_rect_outline(px, py, pw, ph, 2.0f, 1.0f,
+                         sel ? ir_hex(0x8a8a8e, 0.9f) : ir_hex(0x444448, 0.8f));
+    const SaveSlot *s = &g->saves[i];
+    IrColor sil = s->occupied
+                      ? (sel ? ir_hex(0xc8b8b2, 1.0f) : ir_hex(0x8a7a76, 1.0f))
+                      : ir_hex(0x3c3c40, 1.0f);
+    r_circle(px + pw * 0.5f, py + 15.0f, 6.5f, sil);
+    r_round_rect(px + pw * 0.5f - 11.0f, py + 22.0f, 22.0f, 18.0f, 8.0f, sil);
+
+    if (s->occupied) {
+      IrColor main = sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0xd8d8d6, 1.0f);
+      r_text(F_REG_20, x0 + 66.0f, ry + 18.0f, main, s->story);
+      r_text(F_REG_20, x0 + 230.0f, ry + 18.0f, main, s->mode);
+      char sc[16];
+      snprintf(sc, sizeof(sc), "%d", s->saves_count);
+      r_text_align(F_SEMI_20, x0 + 420.0f, ry + 18.0f, main, IR_ALIGN_RIGHT, sc);
+      r_text(F_REG_19, x0 + 480.0f, ry + 12.0f, main, s->area);
+      r_text(F_REG_15, x0 + 480.0f, ry + 39.0f, ir_hex(0x8e908f, 1.0f),
+             s->objective);
+      r_text_align(F_REG_19, x1 - 10.0f, ry + 10.0f, main, IR_ALIGN_RIGHT,
+                   s->date);
+      r_text_align(F_REG_17, x1 - 10.0f, ry + 37.0f,
+                   sel ? ir_hex(0xd8d8d6, 1.0f) : ir_hex(0xa8a8a6, 1.0f),
+                   IR_ALIGN_RIGHT, s->time_str);
+    } else {
+      r_text(F_REG_18, x0 + 66.0f, ry + 21.0f, ir_hex(0x55575a, 1.0f),
+             "No Data");
+    }
+  }
+
+  const SaveSlot *cs = &g->saves[g->save_sel];
+  r_text_align(F_REG_20, lw * 0.5f, 884.0f, ir_hex(0xd8d8d6, 1.0f),
+               IR_ALIGN_CENTER,
+               cs->occupied ? "Overwrite saved data." : "Save game here.");
+
+  if (g->save_banner_t > 0.0f) {
+    float ba = ir_clampf(g->save_banner_t / 0.4f, 0.0f, 1.0f);
+    float bw = 300.0f, bh = 46.0f;
+    float bx = lw * 0.5f - bw * 0.5f, by = 928.0f;
+    r_round_rect(bx, by, bw, bh, 4.0f, ir_hex(0x101512, 0.92f * ba));
+    r_round_rect_outline(bx, by, bw, bh, 4.0f, 1.6f, ir_hex(0x7ad47a, 0.85f * ba));
+    r_circle(bx + 34.0f, by + bh * 0.5f, 11.0f, ir_hex(0x2e7d32, ba));
+    r_line(bx + 28.0f, by + bh * 0.5f, bx + 33.0f, by + bh * 0.5f + 5.0f, 2.4f,
+           ir_hex(0xdcf0dc, ba));
+    r_line(bx + 33.0f, by + bh * 0.5f + 5.0f, bx + 41.0f, by + bh * 0.5f - 5.0f,
+           2.4f, ir_hex(0xdcf0dc, ba));
+    r_text(F_SEMI_22, bx + 56.0f,
+           by + (bh - r_font_line_height(F_SEMI_22)) * 0.5f - 1.0f,
+           ir_hex(0xe8f4e8, ba), "Game saved.");
+  }
+
+  static const UiHint hints[] = {
+    { "Up / Down", "Select" },
+    { "Enter", "Confirm" },
+    { "Esc", "Return" }
+  };
+  draw_hints_right(hints, 3, lw - 64.0f, 1044.0f, 1.0f);
+
+  if (g->overwrite_modal) {
+    r_set_global_alpha(1.0f);
+    draw_confirm_modal(g, lw, lh, "There is a game already saved in this slot.",
+                       "Overwrite saved data?",
+                       g->overwrite_choice);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pause screen                                                        */
+/* ------------------------------------------------------------------ */
+
+static void draw_pause_screen(const Game *g, float lw, float lh) {
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.85f));
+  r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
+  float mw = 560.0f, mh = 440.0f;
+  float x = lw * 0.5f - mw * 0.5f, y = 300.0f;
+  r_round_rect(x - 8.0f, y - 8.0f, mw + 16.0f, mh + 16.0f, 6.0f,
+               ir_rgb(0.0f, 0.0f, 0.0f, 0.4f));
+  r_round_rect_grad(x, y, mw, mh, 4.0f, ir_hex(0x18181b, 0.97f),
+                    ir_hex(0x0b0b0d, 0.97f));
+  r_round_rect_outline(x, y, mw, mh, 4.0f, 1.6f, ir_hex(0x55555a, 0.95f));
+  r_text_align(F_SEMI_40, lw * 0.5f, y + 44.0f, ir_hex(0xf4f4f0, 1.0f),
+               IR_ALIGN_CENTER, "PAUSED");
+  r_text_align(F_REG_16, lw * 0.5f, y + 100.0f, ir_hex(0x8e908f, 1.0f),
+               IR_ALIGN_CENTER, "Claire [2nd]  -  HARDCORE");
+  r_rect_grad_h(x + 60.0f, y + 136.0f, (mw - 120.0f) * 0.5f, 1.0f,
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.0f), ir_rgb(1.0f, 1.0f, 1.0f, 0.28f));
+  r_rect_grad_h(lw * 0.5f, y + 136.0f, (mw - 120.0f) * 0.5f, 1.0f,
+                ir_rgb(1.0f, 1.0f, 1.0f, 0.28f), ir_rgb(1.0f, 1.0f, 1.0f, 0.0f));
+  const char *items[2] = { "Return to Game", "Quit" };
+  float iw = 420.0f, ih = 50.0f, ix = lw * 0.5f - iw * 0.5f;
+  for (int k = 0; k < 2; k++) {
+    float iy = y + 170.0f + (float)k * 66.0f;
+    bool sel = (g->pause_sel == k);
+    if (sel) {
+      r_round_rect_outline(ix - 4.0f, iy - 4.0f, iw + 8.0f, ih + 8.0f, 4.0f,
+                           1.4f, ir_hex(0xffffff, 0.07f));
+      r_round_rect_grad(ix, iy, iw, ih, 2.0f, ir_hex(0x3a3a3a, 1.0f),
+                        ir_hex(0x222222, 1.0f));
+      r_round_rect_outline(ix, iy, iw, ih, 2.0f, 2.0f, ir_hex(0xe6e6e0, 1.0f));
+    }
+    r_text_align(F_REG_24, lw * 0.5f,
+                 iy + (ih - r_font_line_height(F_REG_24)) * 0.5f - 1.0f,
+                 sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0xb8b8b6, 1.0f),
+                 IR_ALIGN_CENTER, items[k]);
+  }
+  r_text_align(F_REG_15, lw * 0.5f, y + 366.0f, ir_hex(0x8e908f, 1.0f),
+               IR_ALIGN_CENTER, "W / S Select    Enter Confirm    Esc Resume");
+  static const UiHint hints[] = {
+    { "Enter", "Confirm" }, { "Esc", "Resume" }
+  };
+  draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Top-level draw                                                      */
+/* ------------------------------------------------------------------ */
+
+void ui_draw(const Game *g, float lw, float lh, float fps) {
+  r_set_global_alpha(1.0f);
+  draw_map_scene(g, lw, lh, g->screen == SCR_MAP);
+  switch (g->screen) {
+    case SCR_MAP:
+      break;
+    case SCR_ITEMS:
+      draw_items_screen(g, lw, lh);
+      break;
+    case SCR_FILES:
+      draw_files_screen(g, lw, lh);
+      break;
+    case SCR_ITEMBOX:
+      draw_itembox_screen(g, lw, lh);
+      break;
+    case SCR_USEITEM:
+      draw_useitem_screen(g, lw, lh);
+      break;
+    case SCR_PICKUP:
+      draw_pickup_screen(g, lw, lh);
+      break;
+    case SCR_SAVE:
+      draw_save_screen(g, lw, lh);
+      break;
+    case SCR_PAUSE:
+      draw_pause_screen(g, lw, lh);
+      break;
+    default:
+      break;
+  }
+  r_set_global_alpha(1.0f);
+  draw_toast(g, lw, lh);
+  draw_fps(lw, fps);
+}
