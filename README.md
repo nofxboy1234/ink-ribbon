@@ -14,7 +14,7 @@ playable game**, rendered full-screen with OpenGL 3.3 Core (`SOKOL_GLCORE`).
 - All **12 rooms** across `1F` and `B1` at the exact specified coordinates,
   with automatically extracted perimeter walls (no internal rect seams),
   rounded Entrance / East Yard corners, stair treads, Fire Escape L-shaped
-  metal stairs, East Yard fence gap, and Door 4 threshold connector.
+  metal stairs, and the East Yard fence gap.
 - Exact **White / Red / Blue** door state discovery, key-item unlocks
   (`Cutting Tool`, `Courtyard Key`), automatic unlocked doors, and directional
   staircase hysteresis for all three staircases.
@@ -22,10 +22,10 @@ playable game**, rendered full-screen with OpenGL 3.3 Core (`SOKOL_GLCORE`).
   with animated PQRST ECG / quick-slot D-pad / action menu / combining /
   discard confirmation, Files reader with wrapping and pages, shared Item Box
   (store / take out), Use-Item prompt for locked doors & typewriter, item
-  pickup overlay, Typewriter `SAVE` screen with overwrite confirmation and
-  `saves.dat` persistence, and Pause menu.
+  pickup with instant top-corner toast, Typewriter `SAVE` screen with overwrite
+  confirmation and `saves.dat` persistence, and Pause menu.
 - Categories are rendered as simple color-filled geometric shapes on the map,
-  in inventory slots, in the Item Box, and in pickup previews.
+  in inventory slots, and in the Item Box.
 
 ## Build
 
@@ -66,7 +66,7 @@ Requires `gcc`, OpenGL/X11 development libraries and the bundled headers in
 | Mouse / arrows | Menu navigation |
 
 Walking with movement keys always snaps the view back to Claire's floor.
-Leaving the map screen (Items, Files, Item Box, Pickup, Use-Item, Save, Pause)
+Leaving the map screen (Items, Files, Item Box, Use-Item, Save, Pause)
 or stopping movement resets the run latch, so the next movement starts at walk
 speed. The `--trace` JSONL snapshots include `"running":true/false` alongside
 position, floor, room, facing, camera/pan/cursor state, screen, inventory
@@ -79,8 +79,7 @@ once you move the mouse. Left-click drag pans the map together with the
 reticle. Hovering the free reticle within 18 px of a revealed item, door, Item
 Box, or Typewriter shows a compact hover label. Stair transitions shift the
 camera by the same displacement as Claire so her screen position never jumps
-between floors. Starting to move from rest automatically resets zoom, pan, and
-the reticle back onto Claire if the view had been changed.
+between floors.
 
 ## Input script format
 

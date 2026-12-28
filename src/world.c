@@ -404,10 +404,20 @@ static void trim_rounded_corners(Room *r) {
   r->narcs = 0;
   for (int i = 0; i < r->nwalls; i++) {
     WallSeg w = r->walls[i];
+    bool vertical = fabsf(w.x0 - w.x1) < EPS;
+    bool horiz = fabsf(w.y0 - w.y1) < EPS;
     bool drop = false;
+    /* Keep collision bounds intact, but omit the open-ended corridor/stub
+     * end walls so those passages fade into darkness on the map. */
+    if (r->id == 9 && vertical &&
+        (fabsf(w.x0 - 212.0f) < EPS || fabsf(w.x0 - 405.0f) < EPS)) {
+      drop = true;
+    } else if (r->id == 11 && vertical && fabsf(w.x0 - 640.0f) < EPS) {
+      drop = true;
+    } else if (r->id == 5 && vertical && fabsf(w.x0 - 372.0f) < EPS) {
+      drop = true;
+    }
     if (r->id == 2) {
-      bool vertical = fabsf(w.x0 - w.x1) < EPS;
-      bool horiz = fabsf(w.y0 - w.y1) < EPS;
       if (vertical && fabsf(w.x0 - 211.0f) < EPS) {
         if (w.y1 > 386.0f) w.y1 = 386.0f;
       } else if (vertical && fabsf(w.x0 - 425.0f) < EPS) {
@@ -419,8 +429,6 @@ static void trim_rounded_corners(Room *r) {
       if (vertical && w.y1 - w.y0 < EPS) drop = true;
       if (horiz && w.x1 - w.x0 < EPS) drop = true;
     } else if (r->id == 3) {
-      bool vertical = fabsf(w.x0 - w.x1) < EPS;
-      bool horiz = fabsf(w.y0 - w.y1) < EPS;
       if (horiz && fabsf(w.y0 - 371.0f) < EPS) {
         if (w.x1 > 639.0f) w.x1 = 639.0f;
       } else if (vertical && fabsf(w.x0 - 645.0f) < EPS) {

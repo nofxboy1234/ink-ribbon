@@ -91,7 +91,6 @@ typedef struct Game {
   bool run_latched;
   bool was_moving;
   bool turning_in_place;
-  bool prev_move_input;
   int current_room;
   float zoom, zoom_target;
   float cam_x, cam_y;

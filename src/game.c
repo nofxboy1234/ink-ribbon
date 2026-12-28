@@ -744,12 +744,24 @@ static void check_stairs(Game *g, float prev_x, float new_x, float dir_x) {
 
 static void do_map_interact(Game *g) {
   if (g->near_kind == NEAR_ITEM) {
-    g->pickup_item = g->near_index;
-    g->screen = SCR_PICKUP;
-    g->active_tab = -1;
-    g->ui_fade = 0.0f;
-    clear_transient(g);
+    int wi = g->near_index;
+    if (wi < 0 || wi >= WORLD_ITEM_COUNT) {
+      return;
+    }
+    WorldItem *it = &g->world.items[wi];
+    if (it->collected) {
+      return;
+    }
+    int slot = inv_add_stack(g, it->item, it->count, false, false);
+    if (slot < 0) {
+      game_toast(g, "Inventory is full.");
+      return;
+    }
+    it->collected = true;
     g->near_kind = NEAR_NONE;
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Obtained %s.", item_def(it->item)->name);
+    game_toast(g, buf);
     return;
   }
   if (g->near_kind == NEAR_FILE) {
@@ -974,10 +986,6 @@ static void update_map(Game *g, const Input *in, float dt) {
   if (kd(in, SAPP_KEYCODE_D) || kd(in, SAPP_KEYCODE_RIGHT)) ix += 1.0f;
 
   bool has_move_input = (ix != 0.0f || iy != 0.0f);
-  if (has_move_input && !g->prev_move_input) {
-    reset_map_view(g);
-  }
-  g->prev_move_input = has_move_input;
   if (has_move_input) {
     if (g->view_floor != g->player_floor) {
       g->view_floor = g->player_floor;
@@ -1592,7 +1600,6 @@ void game_init(Game *g) {
   g->run_latched = false;
   g->was_moving = false;
   g->turning_in_place = false;
-  g->prev_move_input = false;
   g->current_room = 0;
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;
@@ -1732,7 +1739,6 @@ void game_update(Game *g, const Input *in, float dt) {
     g->run_latched = false;
     g->was_moving = false;
     g->turning_in_place = false;
-    g->prev_move_input = false;
   }
   update_doors(g, 0.0f);
   update_rooms(g, dt);
