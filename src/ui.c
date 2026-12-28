@@ -969,10 +969,7 @@ static void draw_arc_bevel(float cx, float cy, float rad, float depth,
   }
 }
 
-static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
-  if (!r->revealed || r->reveal <= 0.001f) {
-    return;
-  }
+static float room_bevel_depth(const Room *r, const MapView *m) {
   float D = 9.0f * m->z;
   /* Never let the linear edge strips overrun a rounded corner; the corner
    * fan below uses the same clamped depth so the gradients meet cleanly. */
@@ -986,6 +983,14 @@ static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
     }
   }
   if (D > 70.0f) D = 70.0f;
+  return D;
+}
+
+static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
+  if (!r->revealed || r->reveal <= 0.001f) {
+    return;
+  }
+  float D = room_bevel_depth(r, m);
   IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
   IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
   for (int i = 0; i < r->nrender; i++) {
@@ -1017,6 +1022,288 @@ static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
     float cy = mv_sy(m, arc->cy);
     float rad = arc->r * m->z;
     draw_arc_bevel(cx, cy, rad, D, arc->a0, arc->a1, edge);
+  }
+}
+
+static bool room_contains_world(const Room *r, float x, float y) {
+  for (int k = 0; k < r->nrects; k++) {
+    const Rect *rc = &r->rects[k];
+    if (x >= rc->x0 - 0.001f && x <= rc->x1 + 0.001f &&
+        y >= rc->y0 - 0.001f && y <= rc->y1 + 0.001f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool revealed_contains_world(const Game *g, float x, float y) {
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor != vf || !r->revealed || r->reveal <= 0.001f) {
+      continue;
+    }
+    if (room_contains_world(r, x, y)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static float clip_fan_radius(const Game *g, float vx, float vy, float ang,
+                             float rmax) {
+  float dx = cosf(ang), dy = sinf(ang);
+  if (revealed_contains_world(g, vx + dx * rmax, vy + dy * rmax)) {
+    return rmax;
+  }
+  if (!revealed_contains_world(g, vx + dx * 0.02f, vy + dy * 0.02f)) {
+    return 0.0f;
+  }
+  float lo = 0.0f, hi = rmax;
+  for (int i = 0; i < 10; i++) {
+    float mid = (lo + hi) * 0.5f;
+    if (revealed_contains_world(g, vx + dx * mid, vy + dy * mid)) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+static void draw_radial_fan(const Game *g, const MapView *m,
+                            float vx, float vy, float a0, float a1,
+                            float radius_px, IrColor edge) {
+  if (radius_px <= 0.01f || edge.a <= 0.001f) {
+    return;
+  }
+  int segs = (int)(fabsf(a1 - a0) / ((float)M_PI * 0.5f) * 10.0f);
+  if (segs < 4) segs = 4;
+  float rmax = radius_px / m->z;
+  float cx = mv_sx(m, vx), cy = mv_sy(m, vy);
+  IrColor co = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
+  IrColor ci = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+  float prev_ang = a0;
+  float prev_r = clip_fan_radius(g, vx, vy, prev_ang, rmax);
+  for (int i = 1; i <= segs; i++) {
+    float ang = a0 + (a1 - a0) * (float)i / (float)segs;
+    float rr = clip_fan_radius(g, vx, vy, ang, rmax);
+    if (prev_r > 0.002f && rr > 0.002f) {
+      float x1 = cx + cosf(prev_ang) * prev_r * m->z;
+      float y1 = cy + sinf(prev_ang) * prev_r * m->z;
+      float x2 = cx + cosf(ang) * rr * m->z;
+      float y2 = cy + sinf(ang) * rr * m->z;
+      r_tri_col(cx, cy, co, x1, y1, ci, x2, y2, ci);
+    }
+    prev_ang = ang;
+    prev_r = rr;
+  }
+}
+
+static bool wall_continues_from(const Room *r, const WallSeg *skip,
+                                float ex, float ey, bool horizontal,
+                                float dir) {
+  for (int i = 0; i < r->nrender; i++) {
+    const WallSeg *w = &r->render_walls[i];
+    if (w == skip) continue;
+    if (horizontal) {
+      if (fabsf(w->y0 - w->y1) > 0.001f || fabsf(w->y0 - ey) > 0.001f) {
+        continue;
+      }
+      float lo = ir_minf(w->x0, w->x1), hi = ir_maxf(w->x0, w->x1);
+      if (ex >= lo - 0.001f && ex <= hi + 0.001f) {
+        if ((dir > 0.0f && hi > ex + 0.01f) ||
+            (dir < 0.0f && lo < ex - 0.01f)) {
+          return true;
+        }
+      }
+    } else {
+      if (fabsf(w->x0 - w->x1) > 0.001f || fabsf(w->x0 - ex) > 0.001f) {
+        continue;
+      }
+      float lo = ir_minf(w->y0, w->y1), hi = ir_maxf(w->y0, w->y1);
+      if (ey >= lo - 0.001f && ey <= hi + 0.001f) {
+        if ((dir > 0.0f && hi > ey + 0.01f) ||
+            (dir < 0.0f && lo < ey - 0.01f)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static bool wall_point_attached(const Room *r, float px, float py) {
+  for (int i = 0; i < r->nrender; i++) {
+    const WallSeg *w = &r->render_walls[i];
+    bool horiz = fabsf(w->y0 - w->y1) < 0.001f;
+    if (horiz) {
+      if (fabsf(py - w->y0) < 0.01f &&
+          px >= ir_minf(w->x0, w->x1) - 0.001f &&
+          px <= ir_maxf(w->x0, w->x1) + 0.001f) {
+        return true;
+      }
+    } else {
+      if (fabsf(px - w->x0) < 0.01f &&
+          py >= ir_minf(w->y0, w->y1) - 0.001f &&
+          py <= ir_maxf(w->y0, w->y1) + 0.001f) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool room_arc_endpoint_near(const Room *r, float px, float py) {
+  for (int i = 0; i < r->narcs; i++) {
+    const ArcSeg *a = &r->arcs[i];
+    float x0 = a->cx + cosf(a->a0) * a->r;
+    float y0 = a->cy + sinf(a->a0) * a->r;
+    float x1 = a->cx + cosf(a->a1) * a->r;
+    float y1 = a->cy + sinf(a->a1) * a->r;
+    if ((fabsf(px - x0) < 0.05f && fabsf(py - y0) < 0.05f) ||
+        (fabsf(px - x1) < 0.05f && fabsf(py - y1) < 0.05f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+typedef struct TipFan {
+  float vx, vy;
+  int sx, sy;
+  IrColor edge;
+  float depth;
+} TipFan;
+
+static void draw_wall_tip_fans(const Game *g, const MapView *m) {
+  TipFan fans[256];
+  int nf = 0;
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+  for (int ri = 0; ri < ROOM_COUNT; ri++) {
+    const Room *r = &w->rooms[ri];
+    if (r->floor != vf || !r->revealed || r->reveal <= 0.001f) continue;
+    IrColor center, edge;
+    float ra;
+    room_colors(r, &center, &edge, &ra);
+    float depth = room_bevel_depth(r, m);
+    for (int wi = 0; wi < r->nrender; wi++) {
+      const WallSeg *seg = &r->render_walls[wi];
+      bool horiz = fabsf(seg->y0 - seg->y1) < 0.001f;
+      if (horiz && fabsf(seg->x0 - seg->x1) < 0.001f) continue;
+      for (int e = 0; e < 2; e++) {
+        float ex = e == 0 ? seg->x0 : seg->x1;
+        float ey = e == 0 ? seg->y0 : seg->y1;
+        float ox = e == 0 ? seg->x1 : seg->x0;
+        float oy = e == 0 ? seg->y1 : seg->y0;
+        if (room_arc_endpoint_near(r, ex, ey)) continue;
+        int sx, sy;
+        if (horiz) {
+          sx = (ex > ox) ? 1 : -1;
+          sy = seg->inward;
+        } else {
+          sx = seg->inward;
+          sy = (ey > oy) ? 1 : -1;
+        }
+        if (wall_continues_from(r, seg, ex, ey, horiz,
+                                horiz ? (float)sx : (float)sy)) {
+          continue;
+        }
+        if (!room_contains_world(r, ex + (float)sx * 0.35f,
+                                 ey + (float)sy * 0.35f)) {
+          continue;
+        }
+        bool dup = false;
+        for (int k = 0; k < nf; k++) {
+          if (fabsf(fans[k].vx - ex) < 0.01f &&
+              fabsf(fans[k].vy - ey) < 0.01f &&
+              fans[k].sx == sx && fans[k].sy == sy) {
+            dup = true;
+            break;
+          }
+        }
+        if (dup || nf >= 256) continue;
+        fans[nf].vx = ex;
+        fans[nf].vy = ey;
+        fans[nf].sx = sx;
+        fans[nf].sy = sy;
+        fans[nf].edge = edge;
+        fans[nf].depth = depth;
+        nf++;
+      }
+    }
+  }
+  for (int i = 0; i < nf; i++) {
+    float center_ang = atan2f((float)fans[i].sy, (float)fans[i].sx);
+    float a0 = center_ang - (float)M_PI * 0.25f;
+    float a1 = center_ang + (float)M_PI * 0.25f;
+    draw_radial_fan(g, m, fans[i].vx, fans[i].vy, a0, a1,
+                    fans[i].depth, fans[i].edge);
+  }
+}
+
+static void draw_extra_wall_bevels(const Game *g, const MapView *m) {
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+  for (int i = 0; i < EXTRA_WALL_COUNT; i++) {
+    const ExtraWall *ew = &w->extra_walls[i];
+    if (ew->floor != vf) continue;
+    const Room *r = &w->rooms[ew->room_id];
+    if (!r->revealed || r->reveal <= 0.001f) continue;
+    IrColor center, edge;
+    float ra;
+    room_colors(r, &center, &edge, &ra);
+    float D = room_bevel_depth(r, m);
+    IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
+    IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+    const WallSeg *ws = &ew->seg;
+    bool vertical = fabsf(ws->x0 - ws->x1) < 0.001f;
+    if (vertical) {
+      float sx = mv_sx(m, ws->x0);
+      float sy0 = mv_sy(m, ir_minf(ws->y0, ws->y1));
+      float sy1 = mv_sy(m, ir_maxf(ws->y0, ws->y1));
+      if (D > 0.01f && sy1 > sy0) {
+        r_rect_grad_h(sx - D, sy0, D, sy1 - sy0, c_in, c_edge);
+        r_rect_grad_h(sx, sy0, D, sy1 - sy0, c_edge, c_in);
+      }
+    } else {
+      float sy = mv_sy(m, ws->y0);
+      float sx0 = mv_sx(m, ir_minf(ws->x0, ws->x1));
+      float sx1 = mv_sx(m, ir_maxf(ws->x0, ws->x1));
+      if (D > 0.01f && sx1 > sx0) {
+        r_rect_grad_v(sx0, sy - D, sx1 - sx0, D, c_in, c_edge);
+        r_rect_grad_v(sx0, sy, sx1 - sx0, D, c_edge, c_in);
+      }
+    }
+    for (int e = 0; e < 2; e++) {
+      float ex = e == 0 ? ws->x0 : ws->x1;
+      float ey = e == 0 ? ws->y0 : ws->y1;
+      float ox = e == 0 ? ws->x1 : ws->x0;
+      float oy = e == 0 ? ws->y1 : ws->y0;
+      if (wall_point_attached(r, ex, ey)) continue;
+      if (!room_contains_world(r, ex, ey)) continue;
+      float a0, a1;
+      if (vertical) {
+        if (ey > oy) {
+          a0 = 0.0f;
+          a1 = (float)M_PI;
+        } else {
+          a0 = (float)M_PI;
+          a1 = 2.0f * (float)M_PI;
+        }
+      } else {
+        if (ex > ox) {
+          a0 = -(float)M_PI * 0.5f;
+          a1 = (float)M_PI * 0.5f;
+        } else {
+          a0 = (float)M_PI * 0.5f;
+          a1 = (float)M_PI * 1.5f;
+        }
+      }
+      draw_radial_fan(g, m, ex, ey, a0, a1, D, edge);
+    }
   }
 }
 
@@ -1164,8 +1451,8 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   }
   float bar_w = ir_clampf(1.45f * m->z, 1.4f, 7.0f);
   float rail_w = ir_clampf(0.55f * m->z, 1.6f, 3.2f);
-  /* Upper horizontal run: x 592..626, y 214..229 (fade right -> left). */
-  float hx0 = mv_sx(m, 592.0f), hx1 = mv_sx(m, 626.0f);
+  /* Upper horizontal run: x 594..626, y 214..229 (fade right -> left). */
+  float hx0 = mv_sx(m, 594.0f), hx1 = mv_sx(m, 626.0f);
   float hy0 = mv_sy(m, 214.0f), hy1 = mv_sy(m, 229.0f);
   IrColor rail_l = ir_hex(0x7c807c, 0.05f * 0.80f * alpha);
   IrColor rail_r = ir_hex(0x7c807c, 0.92f * 0.80f * alpha);
@@ -1173,7 +1460,7 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   r_rect_grad_h(hx0, hy1 - rail_w * 0.5f, hx1 - hx0, rail_w, rail_l, rail_r);
   for (int i = 0; i < 15; i++) {
     float t = (float)i / 14.0f;
-    float wx = 592.0f + (626.0f - 592.0f) * t;
+    float wx = 594.0f + (626.0f - 594.0f) * t;
     float a = (0.05f + 0.87f * t) * alpha;
     float px = mv_sx(m, wx);
     r_rect(px - bar_w * 0.5f, hy0, bar_w, hy1 - hy0, ir_hex(0x7c807c, a));
@@ -1182,9 +1469,9 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   float lx = mv_sx(m, 626.0f), ly = mv_sy(m, 214.0f);
   float lw = mv_sx(m, 638.0f) - lx, lh = mv_sy(m, 229.0f) - ly;
   r_rect_outline(lx, ly, lw, lh, rail_w, ir_hex(0x8a8f8b, 0.86f * alpha));
-  /* Lower vertical run: x 626..638, y 229..249. */
+  /* Lower vertical run: x 626..638, y 229..248. */
   float vx0 = mv_sx(m, 626.0f), vx1 = mv_sx(m, 638.0f);
-  float vy0 = mv_sy(m, 229.0f), vy1 = mv_sy(m, 249.0f);
+  float vy0 = mv_sy(m, 229.0f), vy1 = mv_sy(m, 248.0f);
   IrColor rail = ir_hex(0x8a8f8b, 0.86f * alpha);
   r_rect(vx0 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
   r_rect(vx1 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
@@ -1208,11 +1495,6 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
     rb = ir_smoothstep(0.0f, 1.0f, g->world.rooms[d->room_b].reveal);
   }
   float a = ra > rb ? ra : rb;
-  if (d->id == 4) {
-    a = g->world.rooms[6].revealed
-            ? ir_smoothstep(0.0f, 1.0f, g->world.rooms[6].reveal)
-            : 0.0f;
-  }
   if (a <= 0.01f) {
     return;
   }
@@ -1428,12 +1710,7 @@ static void draw_map_prompt_bar(float lw) {
 }
 
 static void draw_map_hud(const Game *g, const MapView *m) {
-  float lw = m->lw, lh = m->lh;
-  /* Subtle floor transition flash */
-  if (g->floor_flash_t > 0.0f) {
-    float f = g->floor_flash_t;
-    r_rect(0.0f, 0.0f, lw, lh, ir_hex(0xffffff, 0.055f * f * f));
-  }
+  float lw = m->lw;
   draw_navbar(g, lw, 1);
 
   /* Floor selector (revealed after B1 is discovered) */
@@ -1583,11 +1860,6 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       rb = ir_smoothstep(0.0f, 1.0f, w->rooms[d->room_b].reveal);
     }
     float a = ra > rb ? ra : rb;
-    if (d->id == 4) {
-      a = w->rooms[6].revealed
-              ? ir_smoothstep(0.0f, 1.0f, w->rooms[6].reveal)
-              : 0.0f;
-    }
     if (a <= 0.01f) continue;
     float dx = g->cursor_x - mv_sx(m, d->x);
     float dy = g->cursor_y - mv_sy(m, d->y);
@@ -1636,6 +1908,8 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     room_colors(r, &center, &edge, &a);
     draw_room_bevel(r, &m, edge);
   }
+  draw_extra_wall_bevels(g, &m);
+  draw_wall_tip_fans(g, &m);
 
   /* Pass B: stairs, walls, extra walls, doors */
   for (int s = 0; s < STAIR_COUNT; s++) {

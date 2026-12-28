@@ -597,7 +597,7 @@ void world_init(World *w) {
   w->doors[3].ngaps = 1;
 
   setup_door(&w->doors[4], 4, "Watchman's Room Door", 575.0f, 232.0f, true,
-             10.5f, FLOOR_1F, 6, -1, 18.0f, true, ITEM_NONE);
+             10.5f, FLOOR_1F, 5, 6, 18.0f, true, ITEM_NONE);
   w->doors[4].has_gap = true;
   w->doors[4].gaps[0] = (Gap){ true, 232.0f, 570.0f, 580.0f };
   w->doors[4].ngaps = 1;
@@ -748,6 +748,21 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
   for (int i = 0; i < EXTRA_WALL_COUNT && n < max_walls; i++) {
     if (w->extra_walls[i].floor == floor) {
       out[n++] = w->extra_walls[i].seg;
+    }
+  }
+  /* Stair outer rail/wall collision on 1F. */
+  static const WallSeg stair_collision[] = {
+    { 590.0f, 21.0f, 590.0f, 36.0f, 0 },    /* Break Room left rail */
+    { 590.0f, 36.0f, 629.0f, 36.0f, 0 },    /* Break Room bottom rail */
+    { 594.0f, 214.0f, 638.0f, 214.0f, 0 },  /* Fire Escape top outer rail */
+    { 638.0f, 214.0f, 638.0f, 248.0f, 0 },  /* Fire Escape right outer rail */
+    { 594.0f, 229.0f, 626.0f, 229.0f, 0 },  /* Fire Escape inner south rail */
+    { 626.0f, 229.0f, 626.0f, 248.0f, 0 }   /* Fire Escape inner west rail */
+  };
+  if (floor == FLOOR_1F) {
+    int nsc = (int)(sizeof(stair_collision) / sizeof(stair_collision[0]));
+    for (int i = 0; i < nsc && n < max_walls; i++) {
+      out[n++] = stair_collision[i];
     }
   }
   for (int i = 0; i < DOOR_COUNT; i++) {
