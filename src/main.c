@@ -523,6 +523,7 @@ static const char *screen_name(Screen s) {
     case SCR_PAUSE: return "pause";
     case SCR_DIAL: return "dial";
     case SCR_SAFE: return "safe";
+    case SCR_LOAD: return "load";
     default: return "unknown";
   }
 }

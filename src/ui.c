@@ -1352,7 +1352,6 @@ static void draw_wall_line(float x0, float y0, float x1, float y1, float th,
 }
 
 static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
-  (void)g;
   float normal_a = r->revealed
                        ? ir_smoothstep(0.0f, 1.0f, r->reveal) : 0.0f;
   float outline_a = r->outlined ? 0.85f * room_outline_fade(r) : 0.0f;
@@ -1371,6 +1370,50 @@ static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
       const WallSeg *w = &r->render_walls[i];
       float ax = ir_minf(w->x0, w->x1), bx = ir_maxf(w->x0, w->x1);
       float ay = ir_minf(w->y0, w->y1), by = ir_maxf(w->y0, w->y1);
+      bool vert = fabsf(bx - ax) < 0.001f;
+      bool split = false;
+      for (int di = 0; di < DOOR_COUNT; di++) {
+        const Door *d = &g->world.doors[di];
+        if (d->floor != r->floor || d->mark != DMARK_SHUTTER ||
+            d->state != DOOR_UNLOCKED || !d->has_gap) {
+          continue;
+        }
+        Gap gp = d->gaps[0];
+        if (vert && !gp.horiz && fabsf(ax - gp.pos) < 0.01f) {
+          if (gp.a1 <= ay || gp.a0 >= by) {
+            continue;
+          }
+          if (gp.a0 > ay) {
+            draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
+                           mv_sy(m, ir_minf(by, gp.a0)), th, main, drop, true);
+          }
+          if (gp.a1 < by) {
+            draw_wall_line(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
+                           mv_sx(m, ax), mv_sy(m, by), th, main, drop, true);
+          }
+          split = true;
+          break;
+        }
+        if (!vert && gp.horiz && fabsf(ay - gp.pos) < 0.01f) {
+          if (gp.a1 <= ax || gp.a0 >= bx) {
+            continue;
+          }
+          if (gp.a0 > ax) {
+            draw_wall_line(mv_sx(m, ax), mv_sy(m, ay),
+                           mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
+                           th, main, drop, true);
+          }
+          if (gp.a1 < bx) {
+            draw_wall_line(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
+                           mv_sx(m, bx), mv_sy(m, ay), th, main, drop, true);
+          }
+          split = true;
+          break;
+        }
+      }
+      if (split) {
+        continue;
+      }
       draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, bx), mv_sy(m, by),
                      th, main, drop, true);
     }
@@ -1551,6 +1594,9 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   if (d->floor != g->view_floor) {
     return;
   }
+  if (d->mark == DMARK_SHUTTER && d->state == DOOR_UNLOCKED) {
+    return;
+  }
   float ra = room_door_alpha(&g->world.rooms[d->room_a]);
   float rb = 0.0f;
   if (d->room_b >= 0) {
@@ -1697,33 +1743,50 @@ static void draw_window_icon(const WindowSpot *win, const MapView *m,
   }
   float cx = mv_sx(m, win->x);
   float cy = mv_sy(m, win->y);
-  float sc = ir_clampf(m->z / 3.6f, 0.72f, 1.30f);
-  float w = 5.0f * sc;
-  float h = 11.0f * sc;
+  float w = ir_clampf(3.8f * m->z, 6.0f, 24.0f);
+  float h = ir_clampf(9.6f * m->z, 15.0f, 58.0f);
   if (win->horizontal) {
-    float t = w;
+    float tmp = w;
     w = h;
-    h = t;
+    h = tmp;
   }
-  r_rect(cx - w * 0.5f - 1.2f, cy - h * 0.5f - 1.2f, w + 2.4f, h + 2.4f,
-         ir_hex(0x08090a, 0.85f * a));
+  float x = cx - w * 0.5f;
+  float y = cy - h * 0.5f;
+  float frame = ir_clampf(0.68f * m->z, 1.5f, 3.2f);
+  IrColor drop = ir_hex(0x08090a, 0.9f * a);
+  r_rect(x - 1.4f, y - 1.4f, w + 2.8f, h + 2.8f, drop);
   if (win->boarded) {
-    r_rect(cx - w * 0.5f, cy - h * 0.5f, w, h, ir_hex(0xb88c3a, a));
-    r_rect_outline(cx - w * 0.5f, cy - h * 0.5f, w, h, 1.0f,
-                   ir_hex(0x5a4318, 0.95f * a));
-    r_line(cx - w * 0.5f, cy + h * 0.5f, cx + w * 0.5f, cy - h * 0.5f,
-           2.0f, ir_hex(0x3a2b10, 0.95f * a));
+    r_rect(x, y, w, h, ir_hex(0xb88c3a, a));
+    r_rect_outline(x, y, w, h, frame, ir_hex(0xd4a84e, a));
+    float plank = ir_clampf(fminf(w, h) * 0.34f, 2.2f, 6.5f);
+    float inset = frame * 0.4f;
+    IrColor p_dark = ir_hex(0x2a1e0a, 0.95f * a);
+    IrColor p_wood = ir_hex(0xc89c44, a);
+    r_line(x + inset, y + inset, x + w - inset, y + h - inset,
+           plank + 2.2f, p_dark);
+    r_line(x + w - inset, y + inset, x + inset, y + h - inset,
+           plank + 2.2f, p_dark);
+    r_line(x + inset, y + inset, x + w - inset, y + h - inset,
+           plank, p_wood);
+    r_line(x + w - inset, y + inset, x + inset, y + h - inset,
+           plank, p_wood);
+    r_rect_outline(x, y, w, h, frame, ir_hex(0xd4a84e, a));
   } else {
-    r_rect(cx - w * 0.5f, cy - h * 0.5f, w, h, ir_hex(0xf2f2ee, a));
+    r_rect(x, y, w, h, ir_hex(0x0b0d0e, 0.95f * a));
+    r_rect_outline(x, y, w, h, frame, ir_hex(0xc8cac8, a));
     if (win->horizontal) {
-      r_rect(cx - 0.6f, cy - h * 0.5f + 0.8f, 1.2f, h - 1.6f,
-             ir_hex(0x42464a, 0.85f * a));
+      r_rect(cx - frame * 0.5f, y + frame * 0.55f, frame,
+             h - 2.0f * frame * 0.55f, ir_hex(0xc8cac8, a));
     } else {
-      r_rect(cx - w * 0.5f + 0.8f, cy - 0.6f, w - 1.6f, 1.2f,
-             ir_hex(0x42464a, 0.85f * a));
+      r_rect(x + frame * 0.55f, cy - frame * 0.5f,
+             w - 2.0f * frame * 0.55f, frame, ir_hex(0xc8cac8, a));
     }
-    r_rect_outline(cx - w * 0.5f, cy - h * 0.5f, w, h, 1.0f,
-                   ir_hex(0x9a9c9c, 0.9f * a));
+    if (w > frame * 3.0f && h > frame * 3.0f) {
+      r_rect_outline(x + frame, y + frame, w - 2.0f * frame,
+                     h - 2.0f * frame,
+                     ir_clampf(frame * 0.25f, 0.8f, 1.2f),
+                     ir_hex(0xa8acab, 0.65f * a));
+    }
   }
 }
 
@@ -2145,7 +2208,7 @@ static const char *door_hover_label(const Door *d) {
   if (d->mark == DMARK_DIAMOND) return "Diamond Door";
   if (d->state == DOOR_UNKNOWN) return "Door";
   if (d->state == DOOR_UNLOCKED) return "Unlocked Door";
-  if (d->id == 10) return "Chained Door";
+  if (d->required_item == ITEM_CUTTING_TOOL) return "Chained Door";
   return "Locked Door";
 }
 
@@ -2892,11 +2955,12 @@ static void draw_pickup_screen(const Game *g, float lw, float lh) {
 /* Save screen                                                         */
 /* ------------------------------------------------------------------ */
 
-static void draw_save_screen(const Game *g, float lw, float lh) {
+static void draw_save_load_screen(const Game *g, float lw, float lh,
+                                  bool is_load) {
   r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.91f));
   r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
   r_text_align(F_SEMI_56, lw * 0.5f, 86.0f, ir_hex(0xf4f4f0, 1.0f),
-               IR_ALIGN_CENTER, "SAVE");
+               IR_ALIGN_CENTER, is_load ? "LOAD" : "SAVE");
 
   float tw = 1000.0f;
   float x0 = lw * 0.5f - tw * 0.5f;
@@ -2960,11 +3024,16 @@ static void draw_save_screen(const Game *g, float lw, float lh) {
   }
 
   const SaveSlot *cs = &g->saves[g->save_sel];
+  const char *footer = "Save game here.";
+  if (is_load) {
+    footer = cs->occupied ? "Load saved game." : "No saved data in this slot.";
+  } else if (cs->occupied) {
+    footer = "Overwrite saved data.";
+  }
   r_text_align(F_REG_20, lw * 0.5f, 884.0f, ir_hex(0xd8d8d6, 1.0f),
-               IR_ALIGN_CENTER,
-               cs->occupied ? "Overwrite saved data." : "Save game here.");
+               IR_ALIGN_CENTER, footer);
 
-  if (g->save_banner_t > 0.0f) {
+  if (!is_load && g->save_banner_t > 0.0f) {
     float ba = ir_clampf(g->save_banner_t / 0.4f, 0.0f, 1.0f);
     float bw = 300.0f, bh = 46.0f;
     float bx = lw * 0.5f - bw * 0.5f, by = 928.0f;
@@ -2989,11 +3058,27 @@ static void draw_save_screen(const Game *g, float lw, float lh) {
 
   if (g->overwrite_modal) {
     r_set_global_alpha(1.0f);
-    draw_confirm_modal(g, lw, lh, "There is a game already saved in this slot.",
-                       "Overwrite saved data?",
-                       g->overwrite_choice);
+    if (is_load) {
+      draw_confirm_modal(g, lw, lh, "Load this saved game?",
+                         "Unsaved progress will be lost.",
+                         g->overwrite_choice);
+    } else {
+      draw_confirm_modal(g, lw, lh,
+                         "There is a game already saved in this slot.",
+                         "Overwrite saved data?", g->overwrite_choice);
+    }
   }
 }
+
+static void draw_save_screen(const Game *g, float lw, float lh) {
+  draw_save_load_screen(g, lw, lh, false);
+}
+
+static void draw_load_screen(const Game *g, float lw, float lh) {
+  draw_save_load_screen(g, lw, lh, true);
+}
+
+
 
 /* ------------------------------------------------------------------ */
 /* Pause screen                                                        */
@@ -3187,8 +3272,8 @@ static void draw_safe_screen(const Game *g, float lw, float lh) {
 static void draw_pause_screen(const Game *g, float lw, float lh) {
   r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.85f));
   r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
-  float mw = 560.0f, mh = 440.0f;
-  float x = lw * 0.5f - mw * 0.5f, y = 300.0f;
+  float mw = 560.0f, mh = 500.0f;
+  float x = lw * 0.5f - mw * 0.5f, y = 270.0f;
   r_round_rect(x - 8.0f, y - 8.0f, mw + 16.0f, mh + 16.0f, 6.0f,
                ir_rgb(0.0f, 0.0f, 0.0f, 0.4f));
   r_round_rect_grad(x, y, mw, mh, 4.0f, ir_hex(0x18181b, 0.97f),
@@ -3202,9 +3287,9 @@ static void draw_pause_screen(const Game *g, float lw, float lh) {
                 ir_rgb(1.0f, 1.0f, 1.0f, 0.0f), ir_rgb(1.0f, 1.0f, 1.0f, 0.28f));
   r_rect_grad_h(lw * 0.5f, y + 136.0f, (mw - 120.0f) * 0.5f, 1.0f,
                 ir_rgb(1.0f, 1.0f, 1.0f, 0.28f), ir_rgb(1.0f, 1.0f, 1.0f, 0.0f));
-  const char *items[2] = { "Return to Game", "Quit" };
+  const char *items[3] = { "Return to Game", "Load Game", "Quit" };
   float iw = 420.0f, ih = 50.0f, ix = lw * 0.5f - iw * 0.5f;
-  for (int k = 0; k < 2; k++) {
+  for (int k = 0; k < 3; k++) {
     float iy = y + 170.0f + (float)k * 66.0f;
     bool sel = (g->pause_sel == k);
     if (sel) {
@@ -3219,7 +3304,7 @@ static void draw_pause_screen(const Game *g, float lw, float lh) {
                  sel ? ir_hex(0xf6f6f2, 1.0f) : ir_hex(0xb8b8b6, 1.0f),
                  IR_ALIGN_CENTER, items[k]);
   }
-  r_text_align(F_REG_15, lw * 0.5f, y + 366.0f, ir_hex(0x8e908f, 1.0f),
+  r_text_align(F_REG_15, lw * 0.5f, y + 396.0f, ir_hex(0x8e908f, 1.0f),
                IR_ALIGN_CENTER, "W / S Select    Enter Confirm    Esc Resume");
   static const UiHint hints[] = {
     { "Enter", "Confirm" }, { "Esc", "Resume" }
@@ -3254,6 +3339,9 @@ void ui_draw(const Game *g, float lw, float lh, float fps) {
       break;
     case SCR_SAVE:
       draw_save_screen(g, lw, lh);
+      break;
+    case SCR_LOAD:
+      draw_load_screen(g, lw, lh);
       break;
     case SCR_PAUSE:
       draw_pause_screen(g, lw, lh);

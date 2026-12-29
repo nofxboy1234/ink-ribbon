@@ -5,8 +5,11 @@ src/*.d
 
 # Runtime save data and test artifacts
 saves.dat
+saves_slot_*.bin
 .test/
 .ref_frames/
 
 # Large local reference videos
 reference/*.mp4
+
+reference/

@@ -818,9 +818,8 @@ void world_init(World *w) {
   add_rect(&w->rooms[14], 450, 87, 513, 147);
   add_rect(&w->rooms[15], 537, 108, 575, 147);
   add_rect(&w->rooms[16], 250, 50, 372, 290);
-  add_rect(&w->rooms[17], 192, 206, 250, 264);
-  add_rect(&w->rooms[18], 24, 244, 192, 264);
-  add_rect(&w->rooms[18], 174, 206, 192, 244);
+  add_rect(&w->rooms[17], 174, 206, 250, 264);
+  add_rect(&w->rooms[18], 24, 244, 174, 264);
   add_rect(&w->rooms[18], 24, 6, 46, 244);
   add_rect(&w->rooms[18], 46, 6, 106, 26);
   add_rect(&w->rooms[18], 106, 62, 134, 244);
@@ -898,6 +897,8 @@ void world_init(World *w) {
     { 7, { false, 587.0f, 166.0f, 184.0f } },
     { 16, { false, 250.0f, 228.0f, 250.0f } },
     { 17, { false, 250.0f, 228.0f, 250.0f } },
+    { 5, { false, 422.0f, 122.0f, 136.0f } },
+    { 13, { false, 422.0f, 122.0f, 136.0f } },
   };
   for (int g = 0; g < (int)(sizeof(static_gaps) / sizeof(static_gaps[0])); g++) {
     Room *r = &w->rooms[static_gaps[g].room];
@@ -907,11 +908,12 @@ void world_init(World *w) {
     trim_rounded_corners(&w->rooms[i]);
   }
 
-  /* Doors 0..34 */
+  /* Doors 0..31 */
   setup_door(&w->doors[0], 0, "Main Gate", 316.0f, 290.0f, true, 17.5f,
              FLOOR_1F, 2, 16, 0.0f, false, ITEM_NONE);
   setup_door(&w->doors[1], 1, "Street Gate", 316.0f, 393.0f, true, 17.5f,
              FLOOR_1F, 2, -1, 0.0f, false, ITEM_NONE);
+
   setup_door(&w->doors[2], 2, "Courtyard Wire Fence Gate", 618.0f, 255.0f,
              true, 11.5f, FLOOR_1F, 3, 4, 24.0f, false,
              ITEM_COURTYARD_KEY);
@@ -955,105 +957,93 @@ void world_init(World *w) {
              10.5f, FLOOR_B1, 11, -1, 22.0f, false, ITEM_NONE);
 
   setup_door(&w->doors[12], 12, "Main Hall East Shutter", 372.0f, 261.0f,
-             false, 14.0f, FLOOR_1F, 5, 16, 18.0f, false,
-             ITEM_ELECTRICAL_PART);
+             false, 14.0f, FLOOR_1F, 5, 16, 18.0f, false, ITEM_NONE);
   w->doors[12].mark = DMARK_SHUTTER;
   set_door_gap(&w->doors[12], false, 372.0f, 254.0f, 268.0f);
 
-  setup_door(&w->doors[13], 13, "East Storage Alcove Door", 436.0f, 147.0f,
-             true, 10.5f, FLOOR_1F, 5, 13, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[13], true, 147.0f, 430.0f, 442.0f);
-
-  setup_door(&w->doors[14], 14, "Main Hall Observation Door", 372.0f, 92.0f,
-             false, 10.5f, FLOOR_1F, 16, 25, 18.0f, false, ITEM_NONE);
-
-  setup_door(&w->doors[15], 15, "Reception West Door", 192.0f, 254.0f, false,
+  setup_door(&w->doors[13], 13, "Reception West Door", 174.0f, 254.0f, false,
              10.5f, FLOOR_1F, 17, 18, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[15], false, 192.0f, 248.0f, 260.0f);
+  set_door_gap(&w->doors[13], false, 174.0f, 248.0f, 260.0f);
 
-  setup_door(&w->doors[16], 16, "Main Hall / West Office Spade Door",
+  setup_door(&w->doors[14], 14, "Main Hall / West Office Spade Door",
              250.0f, 154.0f, false, 11.5f, FLOOR_1F, 16, 23, 18.0f, false,
              ITEM_SPADE_KEY);
-  w->doors[16].mark = DMARK_SPADE;
-  set_door_gap(&w->doors[16], false, 250.0f, 148.0f, 160.0f);
+  w->doors[14].mark = DMARK_SPADE;
+  set_door_gap(&w->doors[14], false, 250.0f, 148.0f, 160.0f);
 
-  setup_door(&w->doors[17], 17, "West Office North Door", 146.0f, 136.0f,
+  setup_door(&w->doors[15], 15, "West Office North Door", 146.0f, 136.0f,
              true, 10.5f, FLOOR_1F, 18, 23, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[17], true, 136.0f, 140.0f, 152.0f);
+  set_door_gap(&w->doors[15], true, 136.0f, 140.0f, 152.0f);
 
-  setup_door(&w->doors[18], 18, "West Office South-East Door", 174.0f, 226.0f,
-             false, 10.5f, FLOOR_1F, 23, 18, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[18], false, 174.0f, 220.0f, 232.0f);
-
-  setup_door(&w->doors[19], 19, "Operations Room North Door", 76.0f, 26.0f,
+  setup_door(&w->doors[16], 16, "Operations Room North Door", 76.0f, 26.0f,
              true, 11.5f, FLOOR_1F, 18, 19, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[19], true, 26.0f, 70.0f, 82.0f);
+  set_door_gap(&w->doors[16], true, 26.0f, 70.0f, 82.0f);
 
-  setup_door(&w->doors[20], 20, "Operations Room Chained Door", 58.0f, 90.0f,
+  setup_door(&w->doors[17], 17, "Operations Room Chained Door", 58.0f, 90.0f,
              true, 10.5f, FLOOR_1F, 19, 20, 18.0f, false,
              ITEM_CUTTING_TOOL);
-  set_door_gap(&w->doors[20], true, 90.0f, 52.0f, 64.0f);
+  set_door_gap(&w->doors[17], true, 90.0f, 52.0f, 64.0f);
 
-  setup_door(&w->doors[21], 21, "Operations Room One-Way Vault Window",
+  setup_door(&w->doors[18], 18, "Operations Room One-Way Vault Window",
              106.0f, 74.0f, false, 10.0f, FLOOR_1F, 19, 18, 18.0f, false,
              ITEM_NONE);
-  w->doors[21].mark = DMARK_VAULT;
-  w->doors[21].state = DOOR_UNLOCKED;
+  w->doors[18].mark = DMARK_VAULT;
+  w->doors[18].state = DOOR_UNLOCKED;
 
-  setup_door(&w->doors[22], 22, "Operations Back Room East Door",
+  setup_door(&w->doors[19], 19, "Operations Back Room East Door",
              106.0f, 118.0f, false, 10.5f, FLOOR_1F, 18, 20, 18.0f, false,
              ITEM_NONE);
-  w->doors[22].mark = DMARK_ONEWAY_BAR;
-  set_door_gap(&w->doors[22], false, 106.0f, 112.0f, 124.0f);
+  w->doors[19].mark = DMARK_ONEWAY_BAR;
+  set_door_gap(&w->doors[19], false, 106.0f, 112.0f, 124.0f);
 
-  setup_door(&w->doors[23], 23, "Records Room Club Door", 46.0f, 198.0f,
+  setup_door(&w->doors[20], 20, "Records Room Club Door", 46.0f, 198.0f,
              false, 10.5f, FLOOR_1F, 18, 24, 18.0f, false, ITEM_NONE);
-  w->doors[23].mark = DMARK_CLUB;
+  w->doors[20].mark = DMARK_CLUB;
 
-  setup_door(&w->doors[24], 24, "Records Room Heart Door", 92.0f, 148.0f,
+  setup_door(&w->doors[21], 21, "Records Room Heart Door", 92.0f, 148.0f,
              true, 10.5f, FLOOR_1F, 20, 24, 18.0f, false, ITEM_NONE);
-  w->doors[24].mark = DMARK_HEART;
+  w->doors[21].mark = DMARK_HEART;
 
-  setup_door(&w->doors[25], 25, "Safety Deposit Room Door", 158.0f, 114.0f,
+  setup_door(&w->doors[22], 22, "Safety Deposit Room Door", 158.0f, 114.0f,
              true, 10.5f, FLOOR_1F, 18, 21, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[25], true, 114.0f, 152.0f, 164.0f);
+  set_door_gap(&w->doors[22], true, 114.0f, 152.0f, 164.0f);
 
-  setup_door(&w->doors[26], 26, "Darkroom Door", 224.0f, 38.0f, true, 10.5f,
+  setup_door(&w->doors[23], 23, "Darkroom Door", 224.0f, 38.0f, true, 10.5f,
              FLOOR_1F, 18, 22, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[26], true, 38.0f, 218.0f, 230.0f);
+  set_door_gap(&w->doors[23], true, 38.0f, 218.0f, 230.0f);
 
-  setup_door(&w->doors[27], 27, "2F Fire Escape Door", 587.0f, 240.0f, false,
+  setup_door(&w->doors[24], 24, "2F Fire Escape Door", 587.0f, 240.0f, false,
              10.5f, FLOOR_2F, 28, 29, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[27], false, 587.0f, 234.0f, 246.0f);
+  set_door_gap(&w->doors[24], false, 587.0f, 234.0f, 246.0f);
 
-  setup_door(&w->doors[28], 28, "Art Room Door", 498.0f, 152.0f, false, 10.5f,
+  setup_door(&w->doors[25], 25, "Art Room Door", 498.0f, 152.0f, false, 10.5f,
              FLOOR_2F, 29, 30, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[28], false, 498.0f, 146.0f, 158.0f);
+  set_door_gap(&w->doors[25], false, 498.0f, 146.0f, 158.0f);
 
-  setup_door(&w->doors[29], 29, "Waiting Room East Spade Door", 472.0f, 198.0f,
+  setup_door(&w->doors[26], 26, "Waiting Room East Spade Door", 472.0f, 198.0f,
              false, 11.5f, FLOOR_2F, 31, 29, 18.0f, false,
              ITEM_SPADE_KEY);
-  w->doors[29].mark = DMARK_SPADE;
-  set_door_gap(&w->doors[29], false, 472.0f, 192.0f, 204.0f);
+  w->doors[26].mark = DMARK_SPADE;
+  set_door_gap(&w->doors[26], false, 472.0f, 192.0f, 204.0f);
 
-  setup_door(&w->doors[30], 30, "Waiting Room West Door", 372.0f, 200.0f,
+  setup_door(&w->doors[27], 27, "Waiting Room West Door", 372.0f, 200.0f,
              false, 10.5f, FLOOR_2F, 32, 31, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[30], false, 372.0f, 194.0f, 206.0f);
+  set_door_gap(&w->doors[27], false, 372.0f, 194.0f, 206.0f);
 
-  setup_door(&w->doors[31], 31, "2F Main Hall West Spade Door", 250.0f,
+  setup_door(&w->doors[28], 28, "2F Main Hall West Spade Door", 250.0f,
              156.0f, false, 11.5f, FLOOR_2F, 32, -1, 18.0f, false,
              ITEM_SPADE_KEY);
-  w->doors[31].mark = DMARK_SPADE;
+  w->doors[28].mark = DMARK_SPADE;
 
-  setup_door(&w->doors[32], 32, "2F Shower Room Door", 166.0f, 42.0f, true,
+  setup_door(&w->doors[29], 29, "2F Shower Room Door", 166.0f, 42.0f, true,
              10.5f, FLOOR_2F, 33, 34, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[32], true, 42.0f, 160.0f, 172.0f);
+  set_door_gap(&w->doors[29], true, 42.0f, 160.0f, 172.0f);
 
-  setup_door(&w->doors[33], 33, "3F West Corridor Door", 136.0f, 16.0f,
+  setup_door(&w->doors[30], 30, "3F West Corridor Door", 136.0f, 16.0f,
              false, 10.5f, FLOOR_3F, 35, 36, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[33], false, 136.0f, 10.0f, 22.0f);
+  set_door_gap(&w->doors[30], false, 136.0f, 10.0f, 22.0f);
 
-  setup_door(&w->doors[34], 34, "3F East Storage Locked Door", 46.0f, 76.0f,
+  setup_door(&w->doors[31], 31, "3F East Storage Locked Door", 46.0f, 76.0f,
              false, 10.5f, FLOOR_3F, 36, -1, 18.0f, false, ITEM_NONE);
 
   /* World items */
@@ -1158,8 +1148,8 @@ void world_init(World *w) {
   w->stairs[1] = (StairGraphic){ FLOOR_1F, 3, 368.0f, 320.0f, 405.0f, 340.0f, 12, false, -1, false };
   w->stairs[2] = (StairGraphic){ FLOOR_1F, 7, 596.0f, 21.0f, 626.0f, 36.0f, 12, true, -1, false };
   w->stairs[3] = (StairGraphic){ FLOOR_B1, 11, 590.0f, 21.0f, 626.0f, 36.0f, 13, false, 0, false };
-  w->stairs[4] = (StairGraphic){ FLOOR_1F, 16, 266.0f, 96.0f, 284.0f, 136.0f, 12, false, -1, true };
-  w->stairs[5] = (StairGraphic){ FLOOR_1F, 16, 338.0f, 96.0f, 356.0f, 136.0f, 12, false, -1, true };
+  w->stairs[4] = (StairGraphic){ FLOOR_1F, 16, 250.0f, 96.0f, 276.0f, 136.0f, 12, false, -1, true };
+  w->stairs[5] = (StairGraphic){ FLOOR_1F, 16, 346.0f, 96.0f, 372.0f, 136.0f, 12, false, -1, true };
   w->stairs[6] = (StairGraphic){ FLOOR_2F, 32, 266.0f, 96.0f, 284.0f, 136.0f, 12, false, 1, true };
   w->stairs[7] = (StairGraphic){ FLOOR_2F, 32, 338.0f, 96.0f, 356.0f, 136.0f, 12, false, 1, true };
   w->stairs[8] = (StairGraphic){ FLOOR_1F, 18, 204.0f, 6.0f, 242.0f, 22.0f, 10, false, 1, false };
@@ -1167,6 +1157,7 @@ void world_init(World *w) {
   w->stairs[10] = (StairGraphic){ FLOOR_2F, 33, 228.0f, 18.0f, 244.0f, 42.0f, 8, false, -1, true };
   w->stairs[11] = (StairGraphic){ FLOOR_3F, 35, 186.0f, 18.0f, 204.0f, 42.0f, 8, false, -1, true };
   w->stairs[12] = (StairGraphic){ FLOOR_3F, 35, 228.0f, 18.0f, 244.0f, 42.0f, 8, false, -1, true };
+  w->stairs[13] = (StairGraphic){ FLOOR_1F, 23, 230.0f, 168.0f, 250.0f, 184.0f, 6, false, 0, true };
 
   /* Extra walls */
   w->extra_walls[0] = (ExtraWall){ FLOOR_1F, 3, { 506.0f, 320.0f, 506.0f, 336.0f, 0 } };
@@ -1181,6 +1172,16 @@ void world_init(World *w) {
   w->extra_walls[9] = (ExtraWall){ FLOOR_1F, 16, { 338.0f, 188.0f, 338.0f, 210.0f, 0 } };
   w->extra_walls[10] = (ExtraWall){ FLOOR_1F, 17, { 216.0f, 236.0f, 216.0f, 264.0f, 0 } };
   w->extra_walls[11] = (ExtraWall){ FLOOR_2F, 34, { 150.0f, 6.0f, 150.0f, 28.0f, 0 } };
+  w->extra_walls[12] = (ExtraWall){ FLOOR_1F, 16, { 276.0f, 78.0f, 276.0f, 136.0f, 0 } };
+  w->extra_walls[13] = (ExtraWall){ FLOOR_1F, 16, { 346.0f, 78.0f, 346.0f, 136.0f, 0 } };
+  w->extra_walls[14] = (ExtraWall){ FLOOR_1F, 16, { 276.0f, 78.0f, 311.0f, 96.0f, 0 } };
+  w->extra_walls[15] = (ExtraWall){ FLOOR_1F, 16, { 346.0f, 78.0f, 311.0f, 96.0f, 0 } };
+  w->extra_walls[16] = (ExtraWall){ FLOOR_1F, 18, { 106.0f, 200.0f, 134.0f, 200.0f, 0 } };
+  w->extra_walls[17] = (ExtraWall){ FLOOR_1F, 23, { 134.0f, 206.0f, 160.0f, 206.0f, 0 } };
+  w->extra_walls[18] = (ExtraWall){ FLOOR_1F, 23, { 230.0f, 136.0f, 230.0f, 184.0f, 0 } };
+  w->extra_walls[19] = (ExtraWall){ FLOOR_1F, 22, { 216.0f, 88.0f, 242.0f, 88.0f, 0 } };
+  w->extra_walls[20] = (ExtraWall){ FLOOR_1F, 18, { 24.0f, 166.0f, 29.0f, 166.0f, 0 } };
+  w->extra_walls[21] = (ExtraWall){ FLOOR_1F, 18, { 41.0f, 166.0f, 46.0f, 166.0f, 0 } };
 
   /* Boardable windows */
   static const struct {
@@ -1239,7 +1240,7 @@ void world_init(World *w) {
   w->puzzles[6].reward1_count = 1;
   w->puzzles[6].reward2 = ITEM_FLAME_ROUNDS;
   w->puzzles[6].reward2_count = 2;
-  setup_puzzle(&w->puzzles[7], 7, PUZ_INFO, FLOOR_1F, 16, 311.0f, 90.0f,
+  setup_puzzle(&w->puzzles[7], 7, PUZ_INFO, FLOOR_1F, 16, 311.0f, 108.0f,
                "Goddess Statue");
   w->puzzles[7].info_msg = "3 medallions are missing.";
   setup_puzzle(&w->puzzles[8], 8, PUZ_INFO, FLOOR_2F, 32, 311.0f, 70.0f,
@@ -1257,6 +1258,8 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[12], 12, PUZ_INFO, FLOOR_2F, 34, 144.0f, 28.0f,
                "Steam Pipe");
   w->puzzles[12].info_msg = "A Valve Handle is required to shut off the steam.";
+  setup_puzzle(&w->puzzles[13], 13, PUZ_FUSEBOX, FLOOR_1F, 5, 384.0f, 240.0f,
+               "Fuse Box");
 
   for (int i = 0; i < ROOM_COUNT; i++) {
     w->rooms[i].search_mix =
@@ -1336,7 +1339,9 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
     { 594.0f, 214.0f, 638.0f, 214.0f, 0 },  /* Fire Escape top outer rail */
     { 638.0f, 214.0f, 638.0f, 244.0f, 0 },  /* Fire Escape right outer rail */
     { 594.0f, 229.0f, 626.0f, 229.0f, 0 },  /* Fire Escape inner south rail */
-    { 626.0f, 229.0f, 626.0f, 244.0f, 0 }   /* Fire Escape inner west rail */
+    { 626.0f, 229.0f, 626.0f, 244.0f, 0 },  /* Fire Escape inner west rail */
+    { 250.0f, 96.0f, 276.0f, 96.0f, 0 },    /* Main Hall west stair top */
+    { 346.0f, 96.0f, 372.0f, 96.0f, 0 }     /* Main Hall east stair top */
   };
   if (floor == FLOOR_1F) {
     int nsc = (int)(sizeof(stair_collision) / sizeof(stair_collision[0]));

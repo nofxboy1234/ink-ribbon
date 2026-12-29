@@ -5,14 +5,14 @@
 #include <stdint.h>
 
 #define ROOM_COUNT 37
-#define DOOR_COUNT 35
+#define DOOR_COUNT 32
 #define WORLD_ITEM_COUNT 52
 #define FACILITY_COUNT 5
 #define WORLD_FILE_COUNT 9
-#define STAIR_COUNT 13
-#define EXTRA_WALL_COUNT 12
+#define STAIR_COUNT 14
+#define EXTRA_WALL_COUNT 22
 #define WINDOW_COUNT 7
-#define PUZZLE_COUNT 13
+#define PUZZLE_COUNT 14
 
 #define MAX_ROOM_RECTS 10
 #define MAX_ROOM_WALLS 64
@@ -119,7 +119,8 @@ typedef enum PuzzleKind {
   PUZ_DIAL = 0,
   PUZ_SAFE,
   PUZ_KEYCARD,
-  PUZ_INFO
+  PUZ_INFO,
+  PUZ_FUSEBOX
 } PuzzleKind;
 
 typedef struct Rect {

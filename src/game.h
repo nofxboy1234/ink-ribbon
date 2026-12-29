@@ -34,7 +34,8 @@ typedef enum Screen {
   SCR_SAVE,
   SCR_PAUSE,
   SCR_DIAL,
-  SCR_SAFE
+  SCR_SAFE,
+  SCR_LOAD
 } Screen;
 
 typedef enum UseCtx {

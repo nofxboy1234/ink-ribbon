@@ -36,6 +36,40 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+typedef struct SaveStateV1 {
+  char magic[8];
+  uint32_t version;
+  float px, py, facing;
+  int player_floor;
+  bool floor_discovered[FLOOR_COUNT];
+  int current_room;
+  ItemStack inv[INV_SLOTS];
+  int inv_count;
+  int inv_capacity;
+  ItemStack box[ITEM_BOX_MAX];
+  int box_count;
+  float buff_timer;
+  int boards_used;
+  int puzzles_solved;
+  bool file_acquired[MAX_WORLD_FILES];
+  bool file_unread[MAX_WORLD_FILES];
+  int files_sel;
+  bool room_revealed[ROOM_COUNT];
+  float room_reveal[ROOM_COUNT];
+  bool room_outlined[ROOM_COUNT];
+  float room_search_mix[ROOM_COUNT];
+  int door_state[DOOR_COUNT];
+  bool door_passable[DOOR_COUNT];
+  bool item_collected[WORLD_ITEM_COUNT];
+  bool file_collected[WORLD_FILE_COUNT];
+  bool window_boarded[WINDOW_COUNT];
+  bool puzzle_solved[PUZZLE_COUNT];
+} SaveStateV1;
+
+static void save_state_path(char *buf, size_t n, int slot) {
+  snprintf(buf, n, "saves_slot_%d.bin", slot);
+}
+
 /* ------------------------------------------------------------------ */
 /* Input helpers                                                       */
 /* ------------------------------------------------------------------ */
@@ -361,6 +395,62 @@ int game_save_count(const Game *g) {
   return n;
 }
 
+static bool write_save_state(const Game *g, int slot) {
+  SaveStateV1 st;
+  memset(&st, 0, sizeof(st));
+  memcpy(st.magic, "IRSTATE2", 8);
+  st.version = 1;
+  st.px = g->px;
+  st.py = g->py;
+  st.facing = g->facing;
+  st.player_floor = (int)g->player_floor;
+  memcpy(st.floor_discovered, g->floor_discovered,
+         sizeof(st.floor_discovered));
+  st.current_room = g->current_room;
+  memcpy(st.inv, g->inv, sizeof(st.inv));
+  st.inv_count = g->inv_count;
+  st.inv_capacity = g->inv_capacity;
+  memcpy(st.box, g->box, sizeof(st.box));
+  st.box_count = g->box_count;
+  st.buff_timer = g->buff_timer;
+  st.boards_used = g->boards_used;
+  st.puzzles_solved = g->puzzles_solved;
+  memcpy(st.file_acquired, g->file_acquired, sizeof(st.file_acquired));
+  memcpy(st.file_unread, g->file_unread, sizeof(st.file_unread));
+  st.files_sel = g->files_sel;
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    st.room_revealed[i] = g->world.rooms[i].revealed;
+    st.room_reveal[i] = g->world.rooms[i].reveal;
+    st.room_outlined[i] = g->world.rooms[i].outlined;
+    st.room_search_mix[i] = g->world.rooms[i].search_mix;
+  }
+  for (int i = 0; i < DOOR_COUNT; i++) {
+    st.door_state[i] = (int)g->world.doors[i].state;
+    st.door_passable[i] = g->world.doors[i].passable;
+  }
+  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    st.item_collected[i] = g->world.items[i].collected;
+  }
+  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+    st.file_collected[i] = g->world.world_files[i].collected;
+  }
+  for (int i = 0; i < WINDOW_COUNT; i++) {
+    st.window_boarded[i] = g->world.windows[i].boarded;
+  }
+  for (int i = 0; i < PUZZLE_COUNT; i++) {
+    st.puzzle_solved[i] = g->world.puzzles[i].solved;
+  }
+  char path[64];
+  save_state_path(path, sizeof(path), slot);
+  FILE *f = fopen(path, "wb");
+  if (!f) {
+    return false;
+  }
+  size_t n = fwrite(&st, 1, sizeof(st), f);
+  int closed = fclose(f);
+  return n == sizeof(st) && closed == 0;
+}
+
 static void do_save(Game *g, int slot) {
   int ribbon_slot = game_find_item_slot(g, ITEM_INK_RIBBON);
   if (ribbon_slot < 0) {
@@ -381,7 +471,14 @@ static void do_save(Game *g, int slot) {
   s->saves_count = prev + 1;
   snprintf(s->story, sizeof(s->story), "%s", "Claire [2nd]");
   snprintf(s->mode, sizeof(s->mode), "%s", "HARDCORE");
-  snprintf(s->area, sizeof(s->area), "%s", "Police Station / Break Room");
+  if (g->current_room >= 0 && g->current_room < ROOM_COUNT &&
+      g->world.rooms[g->current_room].name &&
+      g->world.rooms[g->current_room].name[0] != '\0') {
+    snprintf(s->area, sizeof(s->area), "Police Station / %s",
+             g->world.rooms[g->current_room].name);
+  } else {
+    snprintf(s->area, sizeof(s->area), "%s", "Police Station");
+  }
   snprintf(s->objective, sizeof(s->objective), "%s", "Investigate the police station");
   time_t now = time(NULL);
   struct tm *tmv = localtime(&now);
@@ -393,6 +490,7 @@ static void do_save(Game *g, int slot) {
     snprintf(s->time_str, sizeof(s->time_str), "%s", "00:00");
   }
   saves_write(g);
+  write_save_state(g, slot);
   g->save_banner_t = 2.6f;
 }
 
@@ -710,11 +808,13 @@ static void compute_near(Game *g) {
       g->near_wx = d->x;
       g->near_wy = d->y;
       const char *act = "Locked Door";
-      if (d->mark == DMARK_VAULT) {
+      if (d->mark == DMARK_SHUTTER) {
+        act = "Shutter";
+      } else if (d->mark == DMARK_VAULT) {
         act = "Vault Through Window";
       } else if (d->mark == DMARK_ONEWAY_BAR) {
         act = "Barred Door";
-      } else if (d->id == 10) {
+      } else if (d->required_item == ITEM_CUTTING_TOOL) {
         act = "Chained Door";
       }
       snprintf(g->near_action, sizeof(g->near_action), "%s", act);
@@ -769,6 +869,94 @@ static void compute_near(Game *g) {
 /* Map actions                                                         */
 /* ------------------------------------------------------------------ */
 
+static bool do_load(Game *g, int slot) {
+  char path[64];
+  save_state_path(path, sizeof(path), slot);
+  SaveStateV1 st;
+  memset(&st, 0, sizeof(st));
+  size_t got = 0;
+  FILE *f = fopen(path, "rb");
+  if (f) {
+    got = fread(&st, 1, sizeof(st), f);
+    fclose(f);
+  }
+  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE2", 8) != 0 ||
+      st.version != 1 || st.player_floor < 0 ||
+      st.player_floor >= FLOOR_COUNT) {
+    game_toast(g, "Save data unavailable.");
+    return false;
+  }
+  world_init(&g->world);
+  g->px = st.px;
+  g->py = st.py;
+  g->facing = st.facing;
+  g->player_floor = (FloorId)st.player_floor;
+  memcpy(g->floor_discovered, st.floor_discovered,
+         sizeof(g->floor_discovered));
+  g->current_room = st.current_room;
+  memcpy(g->inv, st.inv, sizeof(g->inv));
+  g->inv_count = st.inv_count;
+  g->inv_capacity = st.inv_capacity;
+  memcpy(g->box, st.box, sizeof(g->box));
+  g->box_count = st.box_count;
+  g->buff_timer = st.buff_timer;
+  g->boards_used = st.boards_used;
+  g->puzzles_solved = st.puzzles_solved;
+  memcpy(g->file_acquired, st.file_acquired, sizeof(g->file_acquired));
+  memcpy(g->file_unread, st.file_unread, sizeof(g->file_unread));
+  g->files_sel = st.files_sel;
+  g->files_page = 0;
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    g->world.rooms[i].revealed = st.room_revealed[i];
+    g->world.rooms[i].reveal = st.room_reveal[i];
+    g->world.rooms[i].outlined = st.room_outlined[i];
+    g->world.rooms[i].search_mix = st.room_search_mix[i];
+  }
+  for (int i = 0; i < DOOR_COUNT; i++) {
+    g->world.doors[i].state = (DoorState)st.door_state[i];
+    g->world.doors[i].passable = st.door_passable[i];
+  }
+  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    g->world.items[i].collected = st.item_collected[i];
+  }
+  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+    g->world.world_files[i].collected = st.file_collected[i];
+  }
+  for (int i = 0; i < WINDOW_COUNT; i++) {
+    g->world.windows[i].boarded = st.window_boarded[i];
+  }
+  for (int i = 0; i < PUZZLE_COUNT; i++) {
+    g->world.puzzles[i].solved = st.puzzle_solved[i];
+  }
+  g->view_floor = g->player_floor;
+  g->cam_x = g->px;
+  g->cam_y = g->py;
+  g->pan_x = 0.0f;
+  g->pan_y = 0.0f;
+  g->grid_off_x = 0.0f;
+  g->grid_off_y = 0.0f;
+  g->zoom = DEFAULT_ZOOM;
+  g->zoom_target = DEFAULT_ZOOM;
+  g->cursor_on_player = true;
+  g->pointer_warp_requested = true;
+  g->run_latched = false;
+  g->was_moving = false;
+  g->turning_in_place = false;
+  g->floor_flash_t = 0.0f;
+  g->floor_flash_from = g->player_floor;
+  g->floor_flash_to = g->player_floor;
+  g->save_banner_t = 0.0f;
+  g->overwrite_modal = false;
+  g->active_puzzle = -1;
+  g->examine_t = 0.0f;
+  update_rooms(g, 0.0f);
+  update_doors(g);
+  compute_near(g);
+  open_map(g);
+  game_toast(g, "Loaded saved game.");
+  return true;
+}
+
 static void teleport_player(Game *g, FloorId to, float x, float y) {
   /* Shift the camera by the exact same displacement as Claire so her screen
    * position is unchanged across the floor swap (zero camera jump). */
@@ -819,9 +1007,14 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
         return;
       }
     }
-    if ((in_band(x, 266.0f, 284.0f) || in_band(x, 338.0f, 356.0f)) &&
-        dir_y < -0.15f && prev_y > 104.0f && new_y <= 104.0f) {
-      teleport_player(g, FLOOR_2F, x, 100.0f);
+    if (in_band(x, 250.0f, 276.0f) && prev_y > 102.0f &&
+        new_y <= 102.0f) {
+      teleport_player(g, FLOOR_2F, 275.0f, 90.0f);
+      return;
+    }
+    if (in_band(x, 346.0f, 372.0f) && prev_y > 102.0f &&
+        new_y <= 102.0f) {
+      teleport_player(g, FLOOR_2F, 347.0f, 90.0f);
       return;
     }
     if (in_band(y, 6.0f, 22.0f) && dir_x > 0.15f && prev_x < 230.0f &&
@@ -836,9 +1029,14 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
         return;
       }
     }
-    if ((in_band(x, 266.0f, 284.0f) || in_band(x, 338.0f, 356.0f)) &&
-        dir_y > 0.15f && prev_y < 132.0f && new_y >= 132.0f) {
-      teleport_player(g, FLOOR_1F, x, 138.0f);
+    if (in_band(x, 266.0f, 284.0f) && dir_y > 0.15f && prev_y < 132.0f &&
+        new_y >= 132.0f) {
+      teleport_player(g, FLOOR_1F, 263.0f, 140.0f);
+      return;
+    }
+    if (in_band(x, 338.0f, 356.0f) && dir_y > 0.15f && prev_y < 132.0f &&
+        new_y >= 132.0f) {
+      teleport_player(g, FLOOR_1F, 359.0f, 140.0f);
       return;
     }
     if (in_band(x, 186.0f, 204.0f) && dir_y < -0.15f && prev_y > 22.0f &&
@@ -893,9 +1091,9 @@ static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
   }
   if (d->id == 2) {
     game_toast(g, "Unlocked the courtyard gate.");
-  } else if (d->id == 10 || d->id == 5 || d->id == 20) {
+  } else if (d->required_item == ITEM_CUTTING_TOOL) {
     game_toast(g, "Cut the chain.");
-  } else if (d->id == 12) {
+  } else if (d->mark == DMARK_SHUTTER) {
     game_toast(g, "Opened the shutter.");
   } else {
     game_toast(g, "Unlocked the door.");
@@ -1093,6 +1291,10 @@ static void do_map_interact(Game *g) {
     if (d->state != DOOR_LOCKED) {
       return;
     }
+    if (d->mark == DMARK_SHUTTER) {
+      game_toast(g, "The shutter is closed. Power is required.");
+      return;
+    }
     if (d->mark == DMARK_ONEWAY_BAR) {
       if (g->current_room == d->room_b) {
         d->state = DOOR_UNLOCKED;
@@ -1164,6 +1366,26 @@ static void do_map_interact(Game *g) {
     }
     PuzzleSpot *p = &g->world.puzzles[pi];
     if (p->solved) {
+      return;
+    }
+    if (p->kind == PUZ_FUSEBOX) {
+      int slot = game_find_item_slot(g, ITEM_ELECTRICAL_PART);
+      if (slot < 0) {
+        game_toast(g, "An Electrical Part is required.");
+        return;
+      }
+      inv_clear_slot(&g->inv[slot]);
+      inv_update_count(g);
+      p->solved = true;
+      g->puzzles_solved++;
+      for (int i = 0; i < DOOR_COUNT; i++) {
+        if (g->world.doors[i].mark == DMARK_SHUTTER) {
+          g->world.doors[i].state = DOOR_UNLOCKED;
+          g->world.doors[i].passable = true;
+        }
+      }
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Inserted Electrical Part. Shutter opened.");
       return;
     }
     if (p->kind == PUZ_DIAL) {
@@ -2116,17 +2338,82 @@ static void update_save(Game *g, const Input *in) {
   }
 }
 
+static void open_load(Game *g) {
+  saves_load(g);
+  g->screen = SCR_LOAD;
+  g->active_tab = -1;
+  g->ui_fade = 0.0f;
+  clear_transient(g);
+  int sel = 0;
+  for (int i = 0; i < SAVE_SLOTS; i++) {
+    if (g->saves[i].occupied) {
+      sel = i;
+      break;
+    }
+  }
+  g->save_sel = sel;
+  g->overwrite_modal = false;
+  g->overwrite_choice = 0;
+}
+
+static void update_load(Game *g, const Input *in) {
+  if (g->overwrite_modal) {
+    if (nav_left(in) || nav_right(in) || nav_up(in) || nav_down(in)) {
+      g->overwrite_choice ^= 1;
+    }
+    if (k_cancel(in)) {
+      g->overwrite_modal = false;
+      return;
+    }
+    if (k_confirm(in)) {
+      int choice = g->overwrite_choice;
+      int slot = g->save_sel;
+      g->overwrite_modal = false;
+      if (choice == 0) {
+        do_load(g, slot);
+      }
+    }
+    return;
+  }
+  if (k_cancel(in)) {
+    g->screen = SCR_PAUSE;
+    g->active_tab = -1;
+    g->ui_fade = 0.0f;
+    clear_transient(g);
+    return;
+  }
+  if (nav_up(in)) {
+    g->save_sel = (g->save_sel + SAVE_SLOTS - 1) % SAVE_SLOTS;
+  }
+  if (nav_down(in)) {
+    g->save_sel = (g->save_sel + 1) % SAVE_SLOTS;
+  }
+  if (k_confirm(in)) {
+    if (g->saves[g->save_sel].occupied) {
+      g->overwrite_modal = true;
+      g->overwrite_choice = 0;
+    } else {
+      game_toast(g, "No save data in this slot.");
+    }
+  }
+}
+
 static void update_pause(Game *g, const Input *in) {
   if (kp(in, SAPP_KEYCODE_ESCAPE)) {
     open_map(g);
     return;
   }
-  if (nav_up(in) || nav_down(in) || nav_left(in) || nav_right(in)) {
-    g->pause_sel ^= 1;
+  if (nav_up(in)) {
+    g->pause_sel = (g->pause_sel + 2) % 3;
+  }
+  if (nav_down(in)) {
+    g->pause_sel = (g->pause_sel + 1) % 3;
   }
   if (k_confirm(in)) {
     if (g->pause_sel == 0) {
       open_map(g);
+    } else if (g->pause_sel == 1) {
+      open_load(g);
     } else {
       g->request_quit = true;
     }
@@ -2304,6 +2591,9 @@ void game_update(Game *g, const Input *in, float dt) {
       break;
     case SCR_SAFE:
       update_safe(g, in);
+      break;
+    case SCR_LOAD:
+      update_load(g, in);
       break;
     default:
       break;
