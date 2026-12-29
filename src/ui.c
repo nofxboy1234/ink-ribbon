@@ -1683,15 +1683,45 @@ static void draw_re2r_popup(float cx, float cy, const char *label,
 }
 
 static void draw_callout(const Game *g, const MapView *m) {
+  if (g->near_kind == NEAR_NONE || g->view_floor != g->player_floor) {
+    return;
+  }
   float tx = mv_sx(m, g->near_wx);
   float ty = mv_sy(m, g->near_wy);
-  bool attach_cursor = g->cursor_on_player && g->cursor_alpha > 0.05f;
-  float ox = attach_cursor ? g->cursor_x : tx;
-  float oy = attach_cursor ? g->cursor_y : ty;
-  draw_re2r_popup(ox, oy, g->near_action, "[F]", m->lw, 1.0f);
-  if (!attach_cursor) {
-    r_ring(ox, oy, CURSOR_RADIUS, 2.0f, ir_hex(0xa5a5a5, 0.72f));
+  float ox = ir_clampf(tx, 26.0f, m->lw - 26.0f);
+  float oy = ty - 36.0f;
+  if (oy < 28.0f) {
+    oy = ty + 36.0f;
   }
+  oy = ir_clampf(oy, 28.0f, m->lh - 48.0f);
+  const float r = 14.0f;
+
+  /* Soft backing shadow and black circular fill. */
+  r_circle(ox, oy + 1.5f, r + 2.5f, ir_rgb(0.0f, 0.0f, 0.0f, 0.55f));
+  r_circle(ox, oy, r, ir_hex(0x060608, 0.92f));
+  r_ring(ox, oy, r, 1.8f, ir_hex(0xe8e8e6, 0.94f));
+
+  /* Crisp white X with round endcaps. */
+  const float arm = r * 0.43f;
+  const float xt = 2.3f;
+  IrColor xc = ir_hex(0xf4f4f0, 0.98f);
+  r_line(ox - arm, oy - arm, ox + arm, oy + arm, xt, xc);
+  r_line(ox - arm, oy + arm, ox + arm, oy - arm, xt, xc);
+  r_circle(ox - arm, oy - arm, 1.15f, xc);
+  r_circle(ox + arm, oy + arm, 1.15f, xc);
+  r_circle(ox - arm, oy + arm, 1.15f, xc);
+  r_circle(ox + arm, oy - arm, 1.15f, xc);
+
+  /* Small downward chevron beneath the circle. */
+  float ch_y0 = oy + r + 4.5f;
+  float ch_tip = oy + r + 9.5f;
+  IrColor sh = ir_rgb(0.0f, 0.0f, 0.0f, 0.55f);
+  r_line(ox - 5.0f, ch_y0 + 1.0f, ox, ch_tip + 1.0f, 2.0f, sh);
+  r_line(ox + 5.0f, ch_y0 + 1.0f, ox, ch_tip + 1.0f, 2.0f, sh);
+  IrColor ch = ir_hex(0xf0f0ec, 0.92f);
+  r_line(ox - 5.0f, ch_y0, ox, ch_tip, 2.0f, ch);
+  r_line(ox + 5.0f, ch_y0, ox, ch_tip, 2.0f, ch);
+  r_circle(ox, ch_tip, 1.0f, ch);
 }
 
 static void draw_map_prompt_bar(float lw) {
@@ -1761,10 +1791,6 @@ static void draw_map_hud(const Game *g, const MapView *m) {
   if (g->buff_timer > 0.0f) {
     draw_buff_badge(lw - 86.0f, 902.0f);
   }
-  /* Proximity callout */
-  if (g->near_kind != NEAR_NONE) {
-    draw_callout(g, m);
-  }
   draw_map_prompt_bar(lw);
 }
 
@@ -1826,7 +1852,6 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   float best_d2 = 18.0f * 18.0f + 0.001f;
   const char *label = NULL;
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
-    if (g->near_kind == NEAR_ITEM && g->near_index == i) continue;
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
     const Room *r = &w->rooms[it->room_id];
@@ -1840,8 +1865,21 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       if (d) label = d->name;
     }
   }
+  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+    const WorldFile *wf = &w->world_files[i];
+    if (wf->collected || wf->floor != vf) continue;
+    const Room *r = &w->rooms[wf->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float dx = g->cursor_x - mv_sx(m, wf->x);
+    float dy = g->cursor_y - mv_sy(m, wf->y);
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      const FileDef *fd = file_def(wf->file_id);
+      if (fd) label = fd->title;
+    }
+  }
   for (int i = 0; i < FACILITY_COUNT; i++) {
-    if (g->near_kind == NEAR_FACILITY && g->near_index == i) continue;
     const Facility *fac = &w->facilities[i];
     if (fac->floor != vf) continue;
     const Room *r = &w->rooms[fac->room_id];
@@ -1855,7 +1893,6 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     }
   }
   for (int i = 0; i < DOOR_COUNT; i++) {
-    if (g->near_kind == NEAR_DOOR && g->near_index == i) continue;
     const Door *d = &w->doors[i];
     if (d->floor != vf) continue;
     float ra = w->rooms[d->room_a].revealed
@@ -1984,6 +2021,7 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   }
 
   if (show_hud) {
+    draw_callout(g, &m);
     /* Soft top/bottom backdrops keep HUD chrome legible over scrolling rooms. */
     r_rect_grad_v(0.0f, 0.0f, lw, 220.0f, ir_hex(0x040405, 0.94f),
                   ir_hex(0x040405, 0.0f));
