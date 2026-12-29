@@ -744,6 +744,51 @@ static void check_stairs(Game *g, float prev_x, float new_x, float dir_x) {
   }
 }
 
+static bool apply_use_item(Game *g, int ctx, int slot) {
+  if (slot < 0 || slot >= INV_SLOTS) {
+    return false;
+  }
+  ItemStack *st = &g->inv[slot];
+  if (st->id == ITEM_NONE) {
+    return false;
+  }
+  if (ctx == USE_DOOR2 && st->id == ITEM_COURTYARD_KEY) {
+    st->used = true;
+    Door *d = &g->world.doors[2];
+    d->state = DOOR_UNLOCKED;
+    d->passable = true;
+    g->near_kind = NEAR_NONE;
+    if (g->screen != SCR_MAP) {
+      open_map(g);
+    }
+    game_toast(g, "Unlocked the courtyard gate.");
+    return true;
+  }
+  if (ctx == USE_DOOR10 && st->id == ITEM_CUTTING_TOOL) {
+    Door *d = &g->world.doors[10];
+    d->state = DOOR_UNLOCKED;
+    d->passable = true;
+    g->near_kind = NEAR_NONE;
+    if (g->screen != SCR_MAP) {
+      open_map(g);
+    }
+    game_toast(g, "Cut the chain.");
+    return true;
+  }
+  if (ctx == USE_TYPEWRITER && st->id == ITEM_INK_RIBBON && st->count > 0) {
+    g->save_sel = 0;
+    g->overwrite_modal = false;
+    g->overwrite_choice = 1;
+    g->save_banner_t = 0.0f;
+    g->screen = SCR_SAVE;
+    g->active_tab = -1;
+    g->ui_fade = 0.0f;
+    clear_transient(g);
+    return true;
+  }
+  return false;
+}
+
 static void do_map_interact(Game *g) {
   if (g->near_kind == NEAR_ITEM) {
     int wi = g->near_index;
@@ -789,6 +834,10 @@ static void do_map_interact(Game *g) {
     if (fac->type == FAC_ITEMBOX) {
       open_item_box(g);
     } else {
+      int slot = game_find_item_slot(g, ITEM_INK_RIBBON);
+      if (slot >= 0 && apply_use_item(g, USE_TYPEWRITER, slot)) {
+        return;
+      }
       open_use_item(g, USE_TYPEWRITER, ITEM_INK_RIBBON);
     }
     return;
@@ -799,11 +848,12 @@ static void do_map_interact(Game *g) {
       return;
     }
     if (d->required_item != ITEM_NONE) {
-      if (d->id == 2) {
-        open_use_item(g, USE_DOOR2, ITEM_COURTYARD_KEY);
-      } else {
-        open_use_item(g, USE_DOOR10, ITEM_CUTTING_TOOL);
+      int ctx = (d->id == 2) ? USE_DOOR2 : USE_DOOR10;
+      int slot = game_find_item_slot(g, d->required_item);
+      if (slot >= 0 && apply_use_item(g, ctx, slot)) {
+        return;
       }
+      open_use_item(g, ctx, d->required_item);
     } else {
       game_toast(g, "It's locked.");
     }
@@ -1482,36 +1532,7 @@ static void update_useitem(Game *g, const Input *in) {
   if (!k_confirm(in)) {
     return;
   }
-  ItemStack *st = &g->inv[g->use_sel];
-  if (st->id == ITEM_NONE) {
-    return;
-  }
-  if (g->use_ctx == USE_DOOR2 && st->id == ITEM_COURTYARD_KEY) {
-    st->used = true;
-    Door *d = &g->world.doors[2];
-    d->state = DOOR_UNLOCKED;
-    d->passable = true;
-    game_toast(g, "Unlocked the courtyard gate.");
-    open_map(g);
-    return;
-  }
-  if (g->use_ctx == USE_DOOR10 && st->id == ITEM_CUTTING_TOOL) {
-    Door *d = &g->world.doors[10];
-    d->state = DOOR_UNLOCKED;
-    d->passable = true;
-    game_toast(g, "Cut the chain.");
-    open_map(g);
-    return;
-  }
-  if (g->use_ctx == USE_TYPEWRITER && st->id == ITEM_INK_RIBBON) {
-    g->save_sel = 0;
-    g->overwrite_modal = false;
-    g->overwrite_choice = 1;
-    g->save_banner_t = 0.0f;
-    g->screen = SCR_SAVE;
-    g->active_tab = -1;
-    g->ui_fade = 0.0f;
-    clear_transient(g);
+  if (apply_use_item(g, g->use_ctx, g->use_sel)) {
     return;
   }
   game_toast(g, "You can't use that here.");
