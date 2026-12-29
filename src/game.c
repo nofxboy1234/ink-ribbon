@@ -964,13 +964,6 @@ static bool complete_puzzle(Game *g, int pidx) {
     game_toast(g, "Obtained Speed Loader (SLS 60).");
     return true;
   }
-  if (p->kind == PUZ_INFO) {
-    p->solved = true;
-    g->puzzles_solved++;
-    g->near_kind = NEAR_NONE;
-    game_toast(g, p->info_msg ? p->info_msg : "");
-    return true;
-  }
   if (p->reward1 == ITEM_HIP_POUCH) {
     if (g->inv_capacity < INV_SLOTS) {
       g->inv_capacity += 2;
@@ -1119,6 +1112,10 @@ static void do_map_interact(Game *g) {
       game_toast(g, "Heart Key is required.");
       return;
     }
+    if (d->mark == DMARK_DIAMOND) {
+      game_toast(g, "Diamond Key is required.");
+      return;
+    }
     if (d->required_item != ITEM_NONE) {
       int slot = game_find_item_slot(g, d->required_item);
       if (slot >= 0 && unlock_door_with_item(g, d, &g->inv[slot])) {
@@ -1203,7 +1200,7 @@ static void do_map_interact(Game *g) {
       return;
     }
     if (p->kind == PUZ_INFO) {
-      complete_puzzle(g, pi);
+      game_toast(g, p->info_msg ? p->info_msg : "");
       return;
     }
   }

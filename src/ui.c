@@ -1544,6 +1544,7 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
 static void draw_suit_spade(float cx, float cy, float s, IrColor col);
 static void draw_suit_heart(float cx, float cy, float s, IrColor col);
 static void draw_suit_club(float cx, float cy, float s, IrColor col);
+static void draw_suit_diamond(float cx, float cy, float s, IrColor col);
 static float room_door_alpha(const Room *r);
 
 static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
@@ -1597,20 +1598,24 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
                    ir_hex(0x24282a, 0.95f * a));
   }
 
-  float s = ir_minf(th * 0.38f, len * 0.24f);
-  if (s < 2.6f) {
-    s = 2.6f;
+  float s = ir_clampf(10.5f * sqrtf(m->z / 3.6f), 8.0f, 14.5f);
+  if (d->state != DOOR_UNLOCKED) {
+    IrColor sh = ir_hex(0x060708, 0.92f * a);
+    if (d->mark == DMARK_SPADE) {
+      draw_suit_spade(cx, cy, s * 1.24f, sh);
+      draw_suit_spade(cx, cy, s, ir_hex(0x52c4eb, a));
+    } else if (d->mark == DMARK_HEART) {
+      draw_suit_heart(cx, cy, s * 1.24f, sh);
+      draw_suit_heart(cx, cy, s, ir_hex(0xe84852, a));
+    } else if (d->mark == DMARK_CLUB) {
+      draw_suit_club(cx, cy, s * 1.24f, sh);
+      draw_suit_club(cx, cy, s, ir_hex(0x4ec968, a));
+    } else if (d->mark == DMARK_DIAMOND) {
+      draw_suit_diamond(cx, cy, s * 1.24f, sh);
+      draw_suit_diamond(cx, cy, s, ir_hex(0xe068b8, a));
+    }
   }
-  if (d->mark == DMARK_SPADE && d->state != DOOR_UNLOCKED) {
-    draw_suit_spade(cx, cy + 0.7f, s * 1.16f, ir_hex(0x08090b, 0.55f * a));
-    draw_suit_spade(cx, cy, s, ir_hex(0x62c8e8, a));
-  } else if (d->mark == DMARK_HEART && d->state != DOOR_UNLOCKED) {
-    draw_suit_heart(cx, cy + 0.7f, s * 1.16f, ir_hex(0x08090b, 0.55f * a));
-    draw_suit_heart(cx, cy, s, ir_hex(0xe04a52, a));
-  } else if (d->mark == DMARK_CLUB && d->state != DOOR_UNLOCKED) {
-    draw_suit_club(cx, cy + 0.7f, s * 1.16f, ir_hex(0x08090b, 0.55f * a));
-    draw_suit_club(cx, cy, s, ir_hex(0x54c06a, a));
-  } else if (d->mark == DMARK_VAULT) {
+  if (d->mark == DMARK_VAULT) {
     IrColor ac = ir_hex(0xd0d0d2, 0.96f * a);
     float as = ir_minf(th * 0.38f, len * 0.24f);
     if (as < 2.8f) as = 2.8f;
@@ -1798,6 +1803,16 @@ static void draw_suit_club(float cx, float cy, float s, IrColor col) {
         cx, cy + s * 0.98f, col);
 }
 
+static void draw_suit_diamond(float cx, float cy, float s, IrColor col) {
+  float pts[8] = {
+    cx, cy - s * 1.08f,
+    cx + s * 0.78f, cy,
+    cx, cy + s * 1.08f,
+    cx - s * 0.78f, cy
+  };
+  r_poly_fan(pts, 4, cx, cy, col);
+}
+
 static float room_door_alpha(const Room *r) {
   if (r->revealed) {
     float s = ir_smoothstep(0.0f, 1.0f, r->reveal);
@@ -1963,6 +1978,35 @@ static void draw_callout(const Game *g, const MapView *m) {
   r_line(ox - 5.0f, ch_y0, ox, ch_tip, 2.0f, ch);
   r_line(ox + 5.0f, ch_y0, ox, ch_tip, 2.0f, ch);
   r_circle(ox, ch_tip, 1.0f, ch);
+
+  const char *name = NULL;
+  if (g->near_kind == NEAR_ITEM && g->near_index >= 0 &&
+      g->near_index < WORLD_ITEM_COUNT) {
+    const ItemDef *d = item_def(g->world.items[g->near_index].item);
+    if (d) {
+      name = d->name;
+    }
+  } else if (g->near_kind == NEAR_FILE && g->near_index >= 0 &&
+             g->near_index < WORLD_FILE_COUNT) {
+    const FileDef *fd =
+        file_def(g->world.world_files[g->near_index].file_id);
+    if (fd) {
+      name = fd->title;
+    }
+  }
+  if (name) {
+    const float bh = 26.0f;
+    float bw = r_text_width(F_REG_18, name) + 20.0f;
+    float bx = ox + r + 8.0f;
+    if (bx + bw > m->lw - 20.0f) {
+      bx = ox - r - 8.0f - bw;
+    }
+    float by = oy - bh * 0.5f;
+    r_rect(bx, by, bw, bh, ir_rgb(0.039f, 0.031f, 0.031f, 0.84f));
+    r_rect_outline(bx, by, bw, bh, 1.2f, ir_hex(0x969696, 0.62f));
+    float ty = by + (bh - r_font_line_height(F_REG_18)) * 0.5f;
+    r_text(F_REG_18, bx + 10.0f, ty, ir_hex(0xeeeeee, 0.96f), name);
+  }
 }
 
 static void draw_map_prompt_bar(float lw) {
@@ -2098,6 +2142,7 @@ static const char *door_hover_label(const Door *d) {
   if (d->mark == DMARK_SPADE) return "Spade Door";
   if (d->mark == DMARK_HEART) return "Heart Door";
   if (d->mark == DMARK_CLUB) return "Club Door";
+  if (d->mark == DMARK_DIAMOND) return "Diamond Door";
   if (d->state == DOOR_UNKNOWN) return "Door";
   if (d->state == DOOR_UNLOCKED) return "Unlocked Door";
   if (d->id == 10) return "Chained Door";
