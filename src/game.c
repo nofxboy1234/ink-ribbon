@@ -495,16 +495,6 @@ static void open_item_box(Game *g) {
   box_clamp(g);
 }
 
-static void open_use_item(Game *g, int ctx, ItemId required_hint) {
-  g->screen = SCR_USEITEM;
-  g->active_tab = -1;
-  g->ui_fade = 0.0f;
-  clear_transient(g);
-  g->use_ctx = ctx;
-  int slot = required_hint != ITEM_NONE ? game_find_item_slot(g, required_hint) : -1;
-  g->use_sel = slot >= 0 ? slot : first_occupied_inv(g);
-}
-
 /* ------------------------------------------------------------------ */
 /* World state updates                                                 */
 /* ------------------------------------------------------------------ */
@@ -838,7 +828,7 @@ static void do_map_interact(Game *g) {
       if (slot >= 0 && apply_use_item(g, USE_TYPEWRITER, slot)) {
         return;
       }
-      open_use_item(g, USE_TYPEWRITER, ITEM_INK_RIBBON);
+      game_toast(g, "An Ink Ribbon is required.");
     }
     return;
   }
@@ -853,7 +843,11 @@ static void do_map_interact(Game *g) {
       if (slot >= 0 && apply_use_item(g, ctx, slot)) {
         return;
       }
-      open_use_item(g, ctx, d->required_item);
+      if (d->id == 2) {
+        game_toast(g, "A key is required.");
+      } else {
+        game_toast(g, "An item is required.");
+      }
     } else {
       game_toast(g, "It's locked.");
     }
