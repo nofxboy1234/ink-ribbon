@@ -954,6 +954,12 @@ static void draw_room_fill(const Room *r, const MapView *m, IrColor center) {
       r_rect(x0, y0, w, h, center);
     }
   }
+  if (r->id == 32) {
+    r_quad_col(mv_sx(m, 276.0f), mv_sy(m, 78.0f), center,
+               mv_sx(m, 346.0f), mv_sy(m, 78.0f), center,
+               mv_sx(m, 320.0f), mv_sy(m, 92.0f), center,
+               mv_sx(m, 302.0f), mv_sy(m, 92.0f), center);
+  }
 }
 
 static void draw_room_outline_fill(const Room *r, const MapView *m,
@@ -971,6 +977,13 @@ static void draw_room_outline_fill(const Room *r, const MapView *m,
       continue;
     }
     r_rect(x0, y0, x1 - x0, y1 - y0, ir_hex(0x060709, 0.97f * alpha));
+  }
+  if (r->id == 32) {
+    IrColor oc = ir_hex(0x060709, 0.97f * alpha);
+    r_quad_col(mv_sx(m, 276.0f), mv_sy(m, 78.0f), oc,
+               mv_sx(m, 346.0f), mv_sy(m, 78.0f), oc,
+               mv_sx(m, 320.0f), mv_sy(m, 92.0f), oc,
+               mv_sx(m, 302.0f), mv_sy(m, 92.0f), oc);
   }
 }
 
@@ -1294,22 +1307,56 @@ static void draw_extra_wall_bevels(const Game *g, const MapView *m) {
     IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
     const WallSeg *ws = &ew->seg;
     bool vertical = fabsf(ws->x0 - ws->x1) < 0.001f;
+    bool horiz = fabsf(ws->y0 - ws->y1) < 0.001f;
     if (vertical) {
       float sx = mv_sx(m, ws->x0);
       float sy0 = mv_sy(m, ir_minf(ws->y0, ws->y1));
       float sy1 = mv_sy(m, ir_maxf(ws->y0, ws->y1));
       if (D > 0.01f && sy1 > sy0) {
-        r_rect_grad_h(sx - D, sy0, D, sy1 - sy0, c_in, c_edge);
-        r_rect_grad_h(sx, sy0, D, sy1 - sy0, c_edge, c_in);
+        if (ws->inward <= 0) {
+          r_rect_grad_h(sx - D, sy0, D, sy1 - sy0, c_in, c_edge);
+        }
+        if (ws->inward >= 0) {
+          r_rect_grad_h(sx, sy0, D, sy1 - sy0, c_edge, c_in);
+        }
       }
-    } else {
+    } else if (horiz) {
       float sy = mv_sy(m, ws->y0);
       float sx0 = mv_sx(m, ir_minf(ws->x0, ws->x1));
       float sx1 = mv_sx(m, ir_maxf(ws->x0, ws->x1));
       if (D > 0.01f && sx1 > sx0) {
-        r_rect_grad_v(sx0, sy - D, sx1 - sx0, D, c_in, c_edge);
-        r_rect_grad_v(sx0, sy, sx1 - sx0, D, c_edge, c_in);
+        if (ws->inward <= 0) {
+          r_rect_grad_v(sx0, sy - D, sx1 - sx0, D, c_in, c_edge);
+        }
+        if (ws->inward >= 0) {
+          r_rect_grad_v(sx0, sy, sx1 - sx0, D, c_edge, c_in);
+        }
       }
+    } else {
+      float sx0 = mv_sx(m, ws->x0), sy0 = mv_sy(m, ws->y0);
+      float sx1 = mv_sx(m, ws->x1), sy1 = mv_sy(m, ws->y1);
+      float dx = sx1 - sx0, dy = sy1 - sy0;
+      float len = sqrtf(dx * dx + dy * dy);
+      if (len > 0.001f && D > 0.01f) {
+        float nx = dy / len, ny = -dx / len;
+        if (ny > 0.0f) {
+          nx = -nx;
+          ny = -ny;
+        }
+        if (ws->inward <= 0) {
+          float ox0 = sx0 + nx * D, oy0 = sy0 + ny * D;
+          float ox1 = sx1 + nx * D, oy1 = sy1 + ny * D;
+          r_quad_col(sx0, sy0, c_edge, sx1, sy1, c_edge,
+                     ox1, oy1, c_in, ox0, oy0, c_in);
+        }
+        if (ws->inward >= 0) {
+          float ox0 = sx0 - nx * D, oy0 = sy0 - ny * D;
+          float ox1 = sx1 - nx * D, oy1 = sy1 - ny * D;
+          r_quad_col(sx0, sy0, c_edge, sx1, sy1, c_edge,
+                     ox1, oy1, c_in, ox0, oy0, c_in);
+        }
+      }
+      continue;
     }
     for (int e = 0; e < 2; e++) {
       float ex = e == 0 ? ws->x0 : ws->x1;

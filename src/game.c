@@ -1007,19 +1007,14 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
         return;
       }
     }
-    if (in_band(x, 250.0f, 276.0f) && prev_y > 102.0f &&
-        new_y <= 102.0f) {
-      teleport_player(g, FLOOR_2F, 275.0f, 90.0f);
-      return;
-    }
-    if (in_band(x, 346.0f, 372.0f) && prev_y > 102.0f &&
-        new_y <= 102.0f) {
-      teleport_player(g, FLOOR_2F, 347.0f, 90.0f);
+    if ((in_band(x, 250.0f, 276.0f) || in_band(x, 346.0f, 372.0f)) &&
+        dir_y < -0.15f && prev_y > 107.0f && new_y <= 107.0f) {
+      teleport_player(g, FLOOR_2F, x, new_y);
       return;
     }
     if (in_band(y, 6.0f, 22.0f) && dir_x > 0.15f && prev_x < 230.0f &&
         new_x >= 230.0f) {
-      teleport_player(g, FLOOR_2F, 195.0f, 46.0f);
+      teleport_player(g, FLOOR_2F, 177.0f, 46.0f);
       return;
     }
   } else if (g->player_floor == FLOOR_2F) {
@@ -1029,30 +1024,25 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
         return;
       }
     }
-    if (in_band(x, 266.0f, 284.0f) && dir_y > 0.15f && prev_y < 132.0f &&
-        new_y >= 132.0f) {
-      teleport_player(g, FLOOR_1F, 263.0f, 140.0f);
+    if ((in_band(x, 250.0f, 276.0f) || in_band(x, 346.0f, 372.0f)) &&
+        dir_y > 0.15f && prev_y < 111.0f && new_y >= 111.0f) {
+      teleport_player(g, FLOOR_1F, x, new_y);
       return;
     }
-    if (in_band(x, 338.0f, 356.0f) && dir_y > 0.15f && prev_y < 132.0f &&
-        new_y >= 132.0f) {
-      teleport_player(g, FLOOR_1F, 359.0f, 140.0f);
-      return;
-    }
-    if (in_band(x, 186.0f, 204.0f) && dir_y < -0.15f && prev_y > 22.0f &&
+    if (in_band(x, 168.0f, 186.0f) && dir_y < -0.15f && prev_y > 22.0f &&
         new_y <= 22.0f) {
       teleport_player(g, FLOOR_1F, 222.0f, 14.0f);
       return;
     }
-    if (in_band(x, 228.0f, 244.0f) && dir_y < -0.15f && prev_y > 22.0f &&
+    if (in_band(x, 210.0f, 226.0f) && dir_y < -0.15f && prev_y > 22.0f &&
         new_y <= 22.0f) {
-      teleport_player(g, FLOOR_3F, 236.0f, 13.0f);
+      teleport_player(g, FLOOR_3F, 218.0f, 13.0f);
       return;
     }
   } else if (g->player_floor == FLOOR_3F) {
-    if (in_band(x, 228.0f, 244.0f) && dir_y > 0.15f && prev_y < 34.0f &&
+    if (in_band(x, 210.0f, 226.0f) && dir_y > 0.15f && prev_y < 34.0f &&
         new_y >= 34.0f) {
-      teleport_player(g, FLOOR_2F, 236.0f, 46.0f);
+      teleport_player(g, FLOOR_2F, 218.0f, 46.0f);
       return;
     }
   } else if (g->player_floor == FLOOR_B1) {

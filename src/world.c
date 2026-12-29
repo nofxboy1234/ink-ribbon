@@ -652,6 +652,10 @@ static void trim_rounded_corners(Room *r) {
       }
       if (vertical && w.y1 - w.y0 < EPS) drop = true;
       if (horiz && w.x1 - w.x0 < EPS) drop = true;
+    } else if (r->id == 32) {
+      if (horiz && fabsf(w.y0 - 136.0f) < EPS) {
+        drop = true;
+      }
     }
     if (!drop && r->nrender < MAX_ROOM_WALLS) {
       r->render_walls[r->nrender++] = w;
@@ -754,10 +758,10 @@ void world_init(World *w) {
     { "Fire Escape", "Fire Escape", 616.0f, 206.0f, FLOOR_2F, false },
     { "East Balcony", NULL, 0, 0, FLOOR_2F, false },
     { "Art Room", "Art Room", 530.0f, 178.0f, FLOOR_2F, false },
-    { "Waiting Room", "Waiting Room", 422.0f, 202.0f, FLOOR_2F, false },
+    { "Waiting Room", "Waiting Room", 432.0f, 202.0f, FLOOR_2F, false },
     { "Main Hall", "Main Hall", 311.0f, 175.0f, FLOOR_2F, false },
     { "2F West Stairwell", NULL, 0, 0, FLOOR_2F, false },
-    { "Shower Room", "Shower Room", 150.0f, 24.0f, FLOOR_2F, false },
+    { "Shower Room", "Shower Room", 132.0f, 24.0f, FLOOR_2F, false },
     { "3F West Stairwell", NULL, 0, 0, FLOOR_3F, false },
     { "3F West Corridor", NULL, 0, 0, FLOOR_3F, false },
   };
@@ -817,7 +821,7 @@ void world_init(World *w) {
   add_rect(&w->rooms[13], 422, 108, 450, 147);
   add_rect(&w->rooms[14], 450, 87, 513, 147);
   add_rect(&w->rooms[15], 537, 108, 575, 147);
-  add_rect(&w->rooms[16], 250, 50, 372, 290);
+  add_rect(&w->rooms[16], 250, 38, 372, 290);
   add_rect(&w->rooms[17], 174, 206, 250, 264);
   add_rect(&w->rooms[18], 24, 244, 174, 264);
   add_rect(&w->rooms[18], 24, 6, 46, 244);
@@ -844,27 +848,27 @@ void world_init(World *w) {
   add_rect(&w->rooms[29], 472, 114, 498, 230);
   add_rect(&w->rooms[29], 498, 114, 554, 134);
   add_rect(&w->rooms[30], 498, 134, 562, 224);
-  add_rect(&w->rooms[31], 372, 178, 472, 224);
-  add_rect(&w->rooms[32], 250, 50, 372, 96);
-  add_rect(&w->rooms[32], 250, 96, 266, 255);
-  add_rect(&w->rooms[32], 356, 96, 372, 255);
-  add_rect(&w->rooms[32], 266, 96, 284, 136);
-  add_rect(&w->rooms[32], 338, 96, 356, 136);
-  add_rect(&w->rooms[33], 186, 6, 244, 18);
-  add_rect(&w->rooms[33], 186, 18, 204, 42);
-  add_rect(&w->rooms[33], 228, 18, 244, 42);
-  add_rect(&w->rooms[33], 114, 42, 244, 62);
-  add_rect(&w->rooms[34], 114, 6, 186, 42);
+  add_rect(&w->rooms[31], 393, 178, 472, 224);
+  add_rect(&w->rooms[32], 226, 38, 393, 78);
+  add_rect(&w->rooms[32], 226, 78, 250, 255);
+  add_rect(&w->rooms[32], 372, 78, 393, 255);
+  add_rect(&w->rooms[32], 250, 78, 276, 136);
+  add_rect(&w->rooms[32], 346, 78, 372, 136);
+  add_rect(&w->rooms[33], 168, 6, 226, 18);
+  add_rect(&w->rooms[33], 168, 18, 186, 42);
+  add_rect(&w->rooms[33], 210, 18, 226, 42);
+  add_rect(&w->rooms[33], 96, 42, 226, 62);
+  add_rect(&w->rooms[34], 96, 6, 168, 42);
 
   /* 3F rooms */
-  add_rect(&w->rooms[35], 186, 6, 244, 18);
-  add_rect(&w->rooms[35], 186, 18, 204, 42);
-  add_rect(&w->rooms[35], 228, 18, 244, 42);
-  add_rect(&w->rooms[35], 136, 42, 244, 62);
-  add_rect(&w->rooms[35], 136, 6, 186, 32);
-  add_rect(&w->rooms[35], 166, 32, 186, 42);
-  add_rect(&w->rooms[36], 24, 6, 136, 26);
-  add_rect(&w->rooms[36], 114, 26, 136, 62);
+  add_rect(&w->rooms[35], 168, 6, 226, 18);
+  add_rect(&w->rooms[35], 168, 18, 186, 42);
+  add_rect(&w->rooms[35], 210, 18, 226, 42);
+  add_rect(&w->rooms[35], 118, 42, 226, 62);
+  add_rect(&w->rooms[35], 118, 6, 168, 32);
+  add_rect(&w->rooms[35], 148, 32, 168, 42);
+  add_rect(&w->rooms[36], 24, 6, 118, 26);
+  add_rect(&w->rooms[36], 96, 26, 118, 62);
   add_rect(&w->rooms[36], 24, 26, 46, 164);
 
   for (int i = 0; i < ROOM_COUNT; i++) {
@@ -899,6 +903,7 @@ void world_init(World *w) {
     { 17, { false, 250.0f, 228.0f, 250.0f } },
     { 5, { false, 422.0f, 122.0f, 136.0f } },
     { 13, { false, 422.0f, 122.0f, 136.0f } },
+    { 32, { true, 78.0f, 276.0f, 346.0f } },
   };
   for (int g = 0; g < (int)(sizeof(static_gaps) / sizeof(static_gaps[0])); g++) {
     Room *r = &w->rooms[static_gaps[g].room];
@@ -1026,22 +1031,22 @@ void world_init(World *w) {
   w->doors[26].mark = DMARK_SPADE;
   set_door_gap(&w->doors[26], false, 472.0f, 192.0f, 204.0f);
 
-  setup_door(&w->doors[27], 27, "Waiting Room West Door", 372.0f, 200.0f,
+  setup_door(&w->doors[27], 27, "Waiting Room West Door", 393.0f, 200.0f,
              false, 10.5f, FLOOR_2F, 32, 31, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[27], false, 372.0f, 194.0f, 206.0f);
+  set_door_gap(&w->doors[27], false, 393.0f, 194.0f, 206.0f);
 
-  setup_door(&w->doors[28], 28, "2F Main Hall West Spade Door", 250.0f,
+  setup_door(&w->doors[28], 28, "2F Main Hall West Spade Door", 226.0f,
              156.0f, false, 11.5f, FLOOR_2F, 32, -1, 18.0f, false,
              ITEM_SPADE_KEY);
   w->doors[28].mark = DMARK_SPADE;
 
-  setup_door(&w->doors[29], 29, "2F Shower Room Door", 166.0f, 42.0f, true,
+  setup_door(&w->doors[29], 29, "2F Shower Room Door", 148.0f, 42.0f, true,
              10.5f, FLOOR_2F, 33, 34, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[29], true, 42.0f, 160.0f, 172.0f);
+  set_door_gap(&w->doors[29], true, 42.0f, 142.0f, 154.0f);
 
-  setup_door(&w->doors[30], 30, "3F West Corridor Door", 136.0f, 16.0f,
+  setup_door(&w->doors[30], 30, "3F West Corridor Door", 118.0f, 16.0f,
              false, 10.5f, FLOOR_3F, 35, 36, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[30], false, 136.0f, 10.0f, 22.0f);
+  set_door_gap(&w->doors[30], false, 118.0f, 10.0f, 22.0f);
 
   setup_door(&w->doors[31], 31, "3F East Storage Locked Door", 46.0f, 76.0f,
              false, 10.5f, FLOOR_3F, 36, -1, 18.0f, false, ITEM_NONE);
@@ -1097,14 +1102,14 @@ void world_init(World *w) {
     { ITEM_WOODEN_BOARDS, 1, 486.0f, 122.0f, FLOOR_2F, 29 },
     { ITEM_KEY_CARD, 1, 542.0f, 160.0f, FLOOR_2F, 30 },
     { ITEM_STATUE_ARM, 1, 520.0f, 210.0f, FLOOR_2F, 30 },
-    { ITEM_GREEN_HERB, 1, 420.0f, 194.0f, FLOOR_2F, 31 },
-    { ITEM_LC_AMMO, 3, 258.0f, 190.0f, FLOOR_2F, 32 },
-    { ITEM_INK_RIBBON, 2, 364.0f, 165.0f, FLOOR_2F, 32 },
-    { ITEM_GREEN_HERB, 1, 364.0f, 238.0f, FLOOR_2F, 32 },
-    { ITEM_LC_AMMO, 3, 194.0f, 52.0f, FLOOR_2F, 33 },
-    { ITEM_BEJEWELED_BOX, 1, 160.0f, 26.0f, FLOOR_2F, 34 },
-    { ITEM_RED_HERB, 1, 130.0f, 16.0f, FLOOR_2F, 34 },
-    { ITEM_LC_AMMO, 5, 204.0f, 52.0f, FLOOR_3F, 35 },
+    { ITEM_GREEN_HERB, 1, 432.0f, 194.0f, FLOOR_2F, 31 },
+    { ITEM_LC_AMMO, 3, 238.0f, 190.0f, FLOOR_2F, 32 },
+    { ITEM_INK_RIBBON, 2, 382.0f, 165.0f, FLOOR_2F, 32 },
+    { ITEM_GREEN_HERB, 1, 382.0f, 238.0f, FLOOR_2F, 32 },
+    { ITEM_LC_AMMO, 3, 176.0f, 52.0f, FLOOR_2F, 33 },
+    { ITEM_BEJEWELED_BOX, 1, 142.0f, 26.0f, FLOOR_2F, 34 },
+    { ITEM_RED_HERB, 1, 112.0f, 16.0f, FLOOR_2F, 34 },
+    { ITEM_LC_AMMO, 5, 186.0f, 52.0f, FLOOR_3F, 35 },
     { ITEM_SPADE_KEY, 1, 35.0f, 152.0f, FLOOR_3F, 36 },
   };
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
@@ -1129,13 +1134,13 @@ void world_init(World *w) {
   } file_tbl[WORLD_FILE_COUNT] = {
     { 1, 292.0f, 356.0f, FLOOR_B1, 10 },
     { 2, 570.0f, 180.0f, FLOOR_1F, 6 },
-    { 3, 311.0f, 82.0f, FLOOR_2F, 32 },
-    { 4, 402.0f, 208.0f, FLOOR_2F, 31 },
+    { 3, 286.0f, 60.0f, FLOOR_2F, 32 },
+    { 4, 414.0f, 208.0f, FLOOR_2F, 31 },
     { 5, 88.0f, 42.0f, FLOOR_1F, 19 },
     { 6, 232.0f, 46.0f, FLOOR_1F, 22 },
     { 7, 166.0f, 160.0f, FLOOR_1F, 23 },
     { 8, 182.0f, 182.0f, FLOOR_1F, 23 },
-    { 9, 178.0f, 34.0f, FLOOR_2F, 34 },
+    { 9, 160.0f, 34.0f, FLOOR_2F, 34 },
   };
   for (int i = 0; i < WORLD_FILE_COUNT; i++) {
     w->world_files[i] = (WorldFile){ file_tbl[i].file_id, file_tbl[i].x,
@@ -1148,15 +1153,15 @@ void world_init(World *w) {
   w->stairs[1] = (StairGraphic){ FLOOR_1F, 3, 368.0f, 320.0f, 405.0f, 340.0f, 12, false, -1, false };
   w->stairs[2] = (StairGraphic){ FLOOR_1F, 7, 596.0f, 21.0f, 626.0f, 36.0f, 12, true, -1, false };
   w->stairs[3] = (StairGraphic){ FLOOR_B1, 11, 590.0f, 21.0f, 626.0f, 36.0f, 13, false, 0, false };
-  w->stairs[4] = (StairGraphic){ FLOOR_1F, 16, 250.0f, 96.0f, 276.0f, 136.0f, 12, false, -1, true };
-  w->stairs[5] = (StairGraphic){ FLOOR_1F, 16, 346.0f, 96.0f, 372.0f, 136.0f, 12, false, -1, true };
-  w->stairs[6] = (StairGraphic){ FLOOR_2F, 32, 266.0f, 96.0f, 284.0f, 136.0f, 12, false, 1, true };
-  w->stairs[7] = (StairGraphic){ FLOOR_2F, 32, 338.0f, 96.0f, 356.0f, 136.0f, 12, false, 1, true };
+  w->stairs[4] = (StairGraphic){ FLOOR_1F, 16, 250.0f, 78.0f, 276.0f, 136.0f, 16, false, -1, true };
+  w->stairs[5] = (StairGraphic){ FLOOR_1F, 16, 346.0f, 78.0f, 372.0f, 136.0f, 16, false, -1, true };
+  w->stairs[6] = (StairGraphic){ FLOOR_2F, 32, 250.0f, 78.0f, 276.0f, 136.0f, 16, false, 1, true };
+  w->stairs[7] = (StairGraphic){ FLOOR_2F, 32, 346.0f, 78.0f, 372.0f, 136.0f, 16, false, 1, true };
   w->stairs[8] = (StairGraphic){ FLOOR_1F, 18, 204.0f, 6.0f, 242.0f, 22.0f, 10, false, 1, false };
-  w->stairs[9] = (StairGraphic){ FLOOR_2F, 33, 186.0f, 18.0f, 204.0f, 42.0f, 8, false, -1, true };
-  w->stairs[10] = (StairGraphic){ FLOOR_2F, 33, 228.0f, 18.0f, 244.0f, 42.0f, 8, false, -1, true };
-  w->stairs[11] = (StairGraphic){ FLOOR_3F, 35, 186.0f, 18.0f, 204.0f, 42.0f, 8, false, -1, true };
-  w->stairs[12] = (StairGraphic){ FLOOR_3F, 35, 228.0f, 18.0f, 244.0f, 42.0f, 8, false, -1, true };
+  w->stairs[9] = (StairGraphic){ FLOOR_2F, 33, 168.0f, 18.0f, 186.0f, 42.0f, 8, false, -1, true };
+  w->stairs[10] = (StairGraphic){ FLOOR_2F, 33, 210.0f, 18.0f, 226.0f, 42.0f, 8, false, -1, true };
+  w->stairs[11] = (StairGraphic){ FLOOR_3F, 35, 168.0f, 18.0f, 186.0f, 42.0f, 8, false, -1, true };
+  w->stairs[12] = (StairGraphic){ FLOOR_3F, 35, 210.0f, 18.0f, 226.0f, 42.0f, 8, false, -1, true };
   w->stairs[13] = (StairGraphic){ FLOOR_1F, 23, 230.0f, 168.0f, 250.0f, 184.0f, 6, false, 0, true };
 
   /* Extra walls */
@@ -1171,17 +1176,23 @@ void world_init(World *w) {
   w->extra_walls[8] = (ExtraWall){ FLOOR_1F, 16, { 330.0f, 180.0f, 338.0f, 188.0f, 0 } };
   w->extra_walls[9] = (ExtraWall){ FLOOR_1F, 16, { 338.0f, 188.0f, 338.0f, 210.0f, 0 } };
   w->extra_walls[10] = (ExtraWall){ FLOOR_1F, 17, { 216.0f, 236.0f, 216.0f, 264.0f, 0 } };
-  w->extra_walls[11] = (ExtraWall){ FLOOR_2F, 34, { 150.0f, 6.0f, 150.0f, 28.0f, 0 } };
+  w->extra_walls[11] = (ExtraWall){ FLOOR_2F, 34, { 132.0f, 6.0f, 132.0f, 28.0f, 0 } };
   w->extra_walls[12] = (ExtraWall){ FLOOR_1F, 16, { 276.0f, 78.0f, 276.0f, 136.0f, 0 } };
   w->extra_walls[13] = (ExtraWall){ FLOOR_1F, 16, { 346.0f, 78.0f, 346.0f, 136.0f, 0 } };
-  w->extra_walls[14] = (ExtraWall){ FLOOR_1F, 16, { 276.0f, 78.0f, 311.0f, 96.0f, 0 } };
-  w->extra_walls[15] = (ExtraWall){ FLOOR_1F, 16, { 346.0f, 78.0f, 311.0f, 96.0f, 0 } };
-  w->extra_walls[16] = (ExtraWall){ FLOOR_1F, 18, { 106.0f, 200.0f, 134.0f, 200.0f, 0 } };
-  w->extra_walls[17] = (ExtraWall){ FLOOR_1F, 23, { 134.0f, 206.0f, 160.0f, 206.0f, 0 } };
-  w->extra_walls[18] = (ExtraWall){ FLOOR_1F, 23, { 230.0f, 136.0f, 230.0f, 184.0f, 0 } };
-  w->extra_walls[19] = (ExtraWall){ FLOOR_1F, 22, { 216.0f, 88.0f, 242.0f, 88.0f, 0 } };
-  w->extra_walls[20] = (ExtraWall){ FLOOR_1F, 18, { 24.0f, 166.0f, 29.0f, 166.0f, 0 } };
-  w->extra_walls[21] = (ExtraWall){ FLOOR_1F, 18, { 41.0f, 166.0f, 46.0f, 166.0f, 0 } };
+  w->extra_walls[14] = (ExtraWall){ FLOOR_1F, 16, { 276.0f, 78.0f, 302.0f, 92.0f, 0 } };
+  w->extra_walls[15] = (ExtraWall){ FLOOR_1F, 16, { 302.0f, 92.0f, 320.0f, 92.0f, 0 } };
+  w->extra_walls[16] = (ExtraWall){ FLOOR_1F, 16, { 320.0f, 92.0f, 346.0f, 78.0f, 0 } };
+  w->extra_walls[17] = (ExtraWall){ FLOOR_1F, 18, { 106.0f, 200.0f, 134.0f, 200.0f, 0 } };
+  w->extra_walls[18] = (ExtraWall){ FLOOR_1F, 23, { 134.0f, 206.0f, 160.0f, 206.0f, 0 } };
+  w->extra_walls[19] = (ExtraWall){ FLOOR_1F, 23, { 230.0f, 136.0f, 230.0f, 184.0f, 0 } };
+  w->extra_walls[20] = (ExtraWall){ FLOOR_1F, 22, { 216.0f, 88.0f, 242.0f, 88.0f, 0 } };
+  w->extra_walls[21] = (ExtraWall){ FLOOR_1F, 18, { 24.0f, 166.0f, 29.0f, 166.0f, 0 } };
+  w->extra_walls[22] = (ExtraWall){ FLOOR_1F, 18, { 41.0f, 166.0f, 46.0f, 166.0f, 0 } };
+  w->extra_walls[23] = (ExtraWall){ FLOOR_2F, 32, { 250.0f, 78.0f, 250.0f, 136.0f, 0 } };
+  w->extra_walls[24] = (ExtraWall){ FLOOR_2F, 32, { 372.0f, 78.0f, 372.0f, 136.0f, 0 } };
+  w->extra_walls[25] = (ExtraWall){ FLOOR_2F, 32, { 276.0f, 78.0f, 302.0f, 92.0f, -1 } };
+  w->extra_walls[26] = (ExtraWall){ FLOOR_2F, 32, { 302.0f, 92.0f, 320.0f, 92.0f, -1 } };
+  w->extra_walls[27] = (ExtraWall){ FLOOR_2F, 32, { 320.0f, 92.0f, 346.0f, 78.0f, -1 } };
 
   /* Boardable windows */
   static const struct {
@@ -1210,12 +1221,12 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[1], 1, PUZ_DIAL, FLOOR_1F, 23, 192.0f, 174.0f,
                "Dial Lock");
   strcpy(w->puzzles[1].code, "MRG");
-  setup_puzzle(&w->puzzles[2], 2, PUZ_DIAL, FLOOR_2F, 34, 168.0f, 12.0f,
+  setup_puzzle(&w->puzzles[2], 2, PUZ_DIAL, FLOOR_2F, 34, 150.0f, 12.0f,
                "Dial Lock");
   strcpy(w->puzzles[2].code, "CAP");
   w->puzzles[2].reward1 = ITEM_FLAME_ROUNDS;
   w->puzzles[2].reward1_count = 2;
-  setup_puzzle(&w->puzzles[3], 3, PUZ_DIAL, FLOOR_3F, 35, 152.0f, 52.0f,
+  setup_puzzle(&w->puzzles[3], 3, PUZ_DIAL, FLOOR_3F, 35, 134.0f, 52.0f,
                "Dial Lock");
   strcpy(w->puzzles[3].code, "DCM");
   w->puzzles[3].reward1 = ITEM_SMG_AMMO;
@@ -1243,7 +1254,7 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[7], 7, PUZ_INFO, FLOOR_1F, 16, 311.0f, 108.0f,
                "Goddess Statue");
   w->puzzles[7].info_msg = "3 medallions are missing.";
-  setup_puzzle(&w->puzzles[8], 8, PUZ_INFO, FLOOR_2F, 32, 311.0f, 70.0f,
+  setup_puzzle(&w->puzzles[8], 8, PUZ_INFO, FLOOR_2F, 32, 311.0f, 58.0f,
                "Lion Statue");
   w->puzzles[8].info_msg = "A statue with 3 symbol dials.";
   setup_puzzle(&w->puzzles[9], 9, PUZ_INFO, FLOOR_2F, 30, 532.0f, 210.0f,
@@ -1255,7 +1266,7 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[11], 11, PUZ_INFO, FLOOR_2F, 29, 548.0f, 122.0f,
                "Valve Handle Slot");
   w->puzzles[11].info_msg = "A Valve Handle is required.";
-  setup_puzzle(&w->puzzles[12], 12, PUZ_INFO, FLOOR_2F, 34, 144.0f, 28.0f,
+  setup_puzzle(&w->puzzles[12], 12, PUZ_INFO, FLOOR_2F, 34, 126.0f, 28.0f,
                "Steam Pipe");
   w->puzzles[12].info_msg = "A Valve Handle is required to shut off the steam.";
   setup_puzzle(&w->puzzles[13], 13, PUZ_FUSEBOX, FLOOR_1F, 5, 384.0f, 240.0f,
@@ -1285,7 +1296,23 @@ int world_room_uncollected(const World *w, int room_id) {
   return n;
 }
 
+static bool in_2f_balcony_notch(float x, float y) {
+  if (x < 276.0f - EPS || x > 346.0f + EPS || y < 78.0f - EPS ||
+      y > 92.0f + EPS) {
+    return false;
+  }
+  float ymax = (x < 302.0f)
+                   ? (78.0f + (x - 276.0f) * (14.0f / 26.0f))
+                   : ((x <= 320.0f)
+                          ? 92.0f
+                          : (78.0f + (346.0f - x) * (14.0f / 26.0f)));
+  return y <= ymax + EPS;
+}
+
 int world_room_at(const World *w, FloorId floor, float x, float y) {
+  if (floor == FLOOR_2F && in_2f_balcony_notch(x, y)) {
+    return 32;
+  }
   for (int i = 0; i < ROOM_COUNT; i++) {
     const Room *r = &w->rooms[i];
     if (r->floor != floor) {
@@ -1301,6 +1328,9 @@ int world_room_at(const World *w, FloorId floor, float x, float y) {
 }
 
 bool world_in_walkable(const World *w, FloorId floor, float x, float y) {
+  if (floor == FLOOR_2F && in_2f_balcony_notch(x, y)) {
+    return true;
+  }
   for (int i = 0; i < ROOM_COUNT; i++) {
     const Room *r = &w->rooms[i];
     if (r->floor != floor) {
@@ -1340,8 +1370,8 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
     { 638.0f, 214.0f, 638.0f, 244.0f, 0 },  /* Fire Escape right outer rail */
     { 594.0f, 229.0f, 626.0f, 229.0f, 0 },  /* Fire Escape inner south rail */
     { 626.0f, 229.0f, 626.0f, 244.0f, 0 },  /* Fire Escape inner west rail */
-    { 250.0f, 96.0f, 276.0f, 96.0f, 0 },    /* Main Hall west stair top */
-    { 346.0f, 96.0f, 372.0f, 96.0f, 0 }     /* Main Hall east stair top */
+    { 250.0f, 78.0f, 276.0f, 78.0f, 0 },    /* Main Hall west stair top */
+    { 346.0f, 78.0f, 372.0f, 78.0f, 0 }     /* Main Hall east stair top */
   };
   if (floor == FLOOR_1F) {
     int nsc = (int)(sizeof(stair_collision) / sizeof(stair_collision[0]));
