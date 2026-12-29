@@ -521,7 +521,19 @@ static const char *screen_name(Screen s) {
     case SCR_PICKUP: return "pickup";
     case SCR_SAVE: return "save";
     case SCR_PAUSE: return "pause";
+    case SCR_DIAL: return "dial";
+    case SCR_SAFE: return "safe";
     default: return "unknown";
+  }
+}
+
+static const char *floor_name(FloorId f) {
+  switch (f) {
+    case FLOOR_B1: return "B1";
+    case FLOOR_1F: return "1F";
+    case FLOOR_2F: return "2F";
+    case FLOOR_3F: return "3F";
+    default: return "?";
   }
 }
 
@@ -555,9 +567,10 @@ static void trace_write_snapshot(void) {
           "\"cursor_on_player\":%s,\"cursor_x\":%.3f,\"cursor_y\":%.3f,"
           "\"screen\":\"%s\",\"inv_count\":%d,\"saves\":%d,"
           "\"view_floor\":\"%s\",\"cursor_alpha\":%.3f,\"files\":%d,"
-          "\"door4_state\":%d}\n",
+          "\"door4_state\":%d,\"inv_cap\":%d,\"boards_used\":%d,"
+          "\"puzzles_solved\":%d}\n",
           (double)s_game.time, (double)s_game.px, (double)s_game.py,
-          s_game.player_floor == FLOOR_1F ? "1F" : "B1", room,
+          floor_name(s_game.player_floor), room,
           (double)s_game.facing, s_game.run_latched ? "true" : "false",
           s_game.turning_in_place ? "true" : "false",
           s_game.was_moving ? "true" : "false",
@@ -568,9 +581,10 @@ static void trace_write_snapshot(void) {
           (double)s_game.cursor_x, (double)s_game.cursor_y,
           screen_name(s_game.screen), s_game.inv_count,
           game_save_count(&s_game),
-          s_game.view_floor == FLOOR_1F ? "1F" : "B1",
+          floor_name(s_game.view_floor),
           (double)s_game.cursor_alpha, files,
-          (int)s_game.world.doors[4].state);
+          (int)s_game.world.doors[4].state,
+          s_game.inv_capacity, s_game.boards_used, s_game.puzzles_solved);
   fflush(s_trace_file);
 }
 

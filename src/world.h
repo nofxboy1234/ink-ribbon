@@ -4,19 +4,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ROOM_COUNT 12
-#define DOOR_COUNT 12
-#define WORLD_ITEM_COUNT 14
-#define FACILITY_COUNT 3
-#define WORLD_FILE_COUNT 2
-#define STAIR_COUNT 4
-#define EXTRA_WALL_COUNT 2
+#define ROOM_COUNT 37
+#define DOOR_COUNT 35
+#define WORLD_ITEM_COUNT 52
+#define FACILITY_COUNT 5
+#define WORLD_FILE_COUNT 9
+#define STAIR_COUNT 13
+#define EXTRA_WALL_COUNT 12
+#define WINDOW_COUNT 7
+#define PUZZLE_COUNT 13
 
-#define MAX_ROOM_RECTS 8
-#define MAX_ROOM_WALLS 48
+#define MAX_ROOM_RECTS 10
+#define MAX_ROOM_WALLS 64
 #define MAX_ROOM_ARCS 4
-#define MAX_FLOOR_WALLS 320
-#define MAX_WORLD_FILES 8
+#define MAX_FLOOR_WALLS 1024
+#define MAX_WORLD_FILES 12
 
 static inline float ir_clampf(float v, float a, float b) {
   return v < a ? a : (v > b ? b : v);
@@ -35,8 +37,11 @@ static inline float ir_smoothstep(float e0, float e1, float x) {
 }
 
 typedef enum FloorId {
-  FLOOR_1F = 0,
-  FLOOR_B1 = 1
+  FLOOR_B1 = 0,
+  FLOOR_1F = 1,
+  FLOOR_2F = 2,
+  FLOOR_3F = 3,
+  FLOOR_COUNT = 4
 } FloorId;
 
 typedef enum DoorState {
@@ -44,6 +49,16 @@ typedef enum DoorState {
   DOOR_LOCKED = 1,  /* red */
   DOOR_UNLOCKED = 2 /* blue */
 } DoorState;
+
+typedef enum DoorMark {
+  DMARK_NONE = 0,
+  DMARK_SPADE,
+  DMARK_HEART,
+  DMARK_CLUB,
+  DMARK_VAULT,
+  DMARK_SHUTTER,
+  DMARK_ONEWAY_BAR
+} DoorMark;
 
 typedef enum ItemId {
   ITEM_NONE = -1,
@@ -62,6 +77,25 @@ typedef enum ItemId {
   ITEM_FLAME_ROUNDS,
   ITEM_WOODEN_BOARDS,
   ITEM_ELECTRICAL_PART,
+  ITEM_SMG_AMMO,
+  ITEM_GUNPOWDER,
+  ITEM_HG_GUNPOWDER_W,
+  ITEM_FIRST_AID,
+  ITEM_GREEN_HERB,
+  ITEM_MIXED_HERB_GR,
+  ITEM_MIXED_HERB_GB,
+  ITEM_MIXED_HERB_GRB,
+  ITEM_FLASH_GRENADE,
+  ITEM_KEY_CARD,
+  ITEM_SPADE_KEY,
+  ITEM_STATUE_ARM,
+  ITEM_BEJEWELED_BOX,
+  ITEM_SPEED_LOADER,
+  ITEM_HIP_POUCH,
+  ITEM_GM79,
+  ITEM_ELECTRONIC_GADGET,
+  ITEM_MAP_1F,
+  ITEM_HIGH_CAP_MAG,
   ITEM_COUNT
 } ItemId;
 
@@ -79,6 +113,13 @@ typedef enum FacilityType {
   FAC_ITEMBOX = 0,
   FAC_TYPEWRITER = 1
 } FacilityType;
+
+typedef enum PuzzleKind {
+  PUZ_DIAL = 0,
+  PUZ_SAFE,
+  PUZ_KEYCARD,
+  PUZ_INFO
+} PuzzleKind;
 
 typedef struct Rect {
   float x0, y0, x1, y1;
@@ -119,6 +160,7 @@ typedef struct Room {
   /* dynamic state */
   bool revealed;
   float reveal;
+  bool outlined;
   float search_mix; /* 1 = red searching, 0 = blue completed */
 } Room;
 
@@ -132,6 +174,7 @@ typedef struct Door {
   int room_a;
   int room_b;
   DoorState state;
+  DoorMark mark;
   float reveal_radius;
   bool auto_unlock;
   ItemId required_item;
@@ -172,7 +215,8 @@ typedef struct StairGraphic {
   float x0, y0, x1, y1;
   int lines;
   bool handrail;
-  int fade_dir; /* +1 fades toward east, -1 toward west, 0 subtle east fade */
+  int fade_dir; /* +1 fades toward +axis, -1 toward -axis, 0 subtle +axis */
+  bool vertical_run; /* false: horizontal corridor, true: north-south flight */
 } StairGraphic;
 
 typedef struct ExtraWall {
@@ -180,6 +224,31 @@ typedef struct ExtraWall {
   int room_id; /* visibility + reveal alpha */
   WallSeg seg;
 } ExtraWall;
+
+typedef struct WindowSpot {
+  float x, y;
+  FloorId floor;
+  int room_id;
+  bool horizontal;
+  bool boarded;
+} WindowSpot;
+
+typedef struct PuzzleSpot {
+  int id;
+  PuzzleKind kind;
+  float x, y;
+  FloorId floor;
+  int room_id;
+  const char *label;
+  char code[4];
+  int steps[3];
+  bool solved;
+  const char *info_msg;
+  ItemId reward1;
+  int reward1_count;
+  ItemId reward2;
+  int reward2_count;
+} PuzzleSpot;
 
 typedef struct ItemDef {
   const char *name;
@@ -211,12 +280,14 @@ typedef struct World {
   WorldFile world_files[WORLD_FILE_COUNT];
   StairGraphic stairs[STAIR_COUNT];
   ExtraWall extra_walls[EXTRA_WALL_COUNT];
+  WindowSpot windows[WINDOW_COUNT];
+  PuzzleSpot puzzles[PUZZLE_COUNT];
 } World;
 
 /* Item metadata */
 const ItemDef *item_def(ItemId id);
 
-/* File metadata (id 0 = starter note, 1 = Scrap of Paper, 2 = Watchman's Diary) */
+/* File metadata */
 const FileDef *file_def(int id);
 int file_def_count(void);
 

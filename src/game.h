@@ -6,8 +6,8 @@
 #include "sokol_app.h"
 #include "world.h"
 
-#define INV_SLOTS 8
-#define ITEM_BOX_MAX 24
+#define INV_SLOTS 12
+#define ITEM_BOX_MAX 48
 #define SAVE_SLOTS 8
 #define IR_KEY_COUNT 512
 #define TOAST_DURATION 2.2f
@@ -32,7 +32,9 @@ typedef enum Screen {
   SCR_USEITEM,
   SCR_PICKUP,
   SCR_SAVE,
-  SCR_PAUSE
+  SCR_PAUSE,
+  SCR_DIAL,
+  SCR_SAFE
 } Screen;
 
 typedef enum UseCtx {
@@ -46,7 +48,9 @@ typedef enum NearKind {
   NEAR_ITEM,
   NEAR_FILE,
   NEAR_FACILITY,
-  NEAR_DOOR
+  NEAR_DOOR,
+  NEAR_WINDOW,
+  NEAR_PUZZLE
 } NearKind;
 
 typedef enum ItemAction {
@@ -63,6 +67,7 @@ typedef struct ItemStack {
   int count;
   bool equipped;
   bool used;
+  bool upgraded;
 } ItemStack;
 
 typedef struct SaveSlot {
@@ -88,7 +93,7 @@ typedef struct Game {
   float facing;
   FloorId player_floor;
   FloorId view_floor;
-  bool b1_discovered;
+  bool floor_discovered[FLOOR_COUNT];
   bool run_latched;
   bool was_moving;
   bool turning_in_place;
@@ -111,9 +116,12 @@ typedef struct Game {
   /* Inventory + item box */
   ItemStack inv[INV_SLOTS];
   int inv_count;
+  int inv_capacity;
   ItemStack box[ITEM_BOX_MAX];
   int box_count;
   float buff_timer;
+  int boards_used;
+  int puzzles_solved;
 
   /* Files */
   bool file_acquired[MAX_WORLD_FILES];
@@ -141,6 +149,12 @@ typedef struct Game {
   int use_ctx;
   int use_sel;
   int pickup_item;
+  int active_puzzle;
+  char dial_letters[3];
+  int dial_sel;
+  int safe_dial;
+  int safe_step;
+  int safe_last_dir;
   int save_sel;
   bool overwrite_modal;
   int overwrite_choice; /* 0 = Yes, 1 = No */

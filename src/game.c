@@ -25,6 +25,8 @@
 #define FILE_RANGE 12.0f
 #define FACILITY_RANGE 13.5f
 #define DOOR_RANGE 12.0f
+#define WINDOW_RANGE 11.0f
+#define PUZZLE_RANGE 12.0f
 
 #define REVEAL_SECONDS 0.48f
 #define SAVE_FILE "saves.dat"
@@ -87,6 +89,7 @@ static void inv_clear_slot(ItemStack *st) {
   st->count = 0;
   st->equipped = false;
   st->used = false;
+  st->upgraded = false;
 }
 
 static void inv_update_count(Game *g) {
@@ -115,13 +118,13 @@ int game_inv_target_slot(const Game *g, ItemId id, int count) {
     return -1;
   }
   if (d->stackable) {
-    for (int i = 0; i < INV_SLOTS; i++) {
+    for (int i = 0; i < g->inv_capacity; i++) {
       if (g->inv[i].id == id) {
         return i;
       }
     }
   }
-  for (int i = 0; i < INV_SLOTS; i++) {
+  for (int i = 0; i < g->inv_capacity; i++) {
     if (g->inv[i].id == ITEM_NONE) {
       return i;
     }
@@ -135,7 +138,7 @@ static int inv_add_stack(Game *g, ItemId id, int count, bool used, bool equipped
     return -1;
   }
   if (d->stackable) {
-    for (int i = 0; i < INV_SLOTS; i++) {
+    for (int i = 0; i < g->inv_capacity; i++) {
       if (g->inv[i].id == id) {
         g->inv[i].count += count;
         inv_update_count(g);
@@ -143,12 +146,13 @@ static int inv_add_stack(Game *g, ItemId id, int count, bool used, bool equipped
       }
     }
   }
-  for (int i = 0; i < INV_SLOTS; i++) {
+  for (int i = 0; i < g->inv_capacity; i++) {
     if (g->inv[i].id == ITEM_NONE) {
       g->inv[i].id = id;
       g->inv[i].count = count;
       g->inv[i].equipped = equipped;
       g->inv[i].used = used;
+      g->inv[i].upgraded = false;
       inv_update_count(g);
       return i;
     }
@@ -179,7 +183,9 @@ bool game_item_discardable(const ItemStack *st) {
     return true;
   }
   return st->id == ITEM_RED_HERB || st->id == ITEM_BLUE_HERB ||
-         st->id == ITEM_MIXED_HERB;
+         st->id == ITEM_GREEN_HERB || st->id == ITEM_MIXED_HERB ||
+         st->id == ITEM_MIXED_HERB_GR || st->id == ITEM_MIXED_HERB_GB ||
+         st->id == ITEM_MIXED_HERB_GRB;
 }
 
 int game_item_actions(const ItemStack *st, int actions[6]) {
@@ -240,16 +246,45 @@ bool game_combine_valid(const Game *g, int src, int dst) {
   if (a->id == ITEM_NONE || b->id == ITEM_NONE) {
     return false;
   }
-  if ((a->id == ITEM_RED_HERB && b->id == ITEM_BLUE_HERB) ||
-      (a->id == ITEM_BLUE_HERB && b->id == ITEM_RED_HERB)) {
+  ItemId x = a->id;
+  ItemId y = b->id;
+  if ((x == ITEM_GREEN_HERB && y == ITEM_RED_HERB) ||
+      (x == ITEM_RED_HERB && y == ITEM_GREEN_HERB) ||
+      (x == ITEM_GREEN_HERB && y == ITEM_BLUE_HERB) ||
+      (x == ITEM_BLUE_HERB && y == ITEM_GREEN_HERB) ||
+      (x == ITEM_RED_HERB && y == ITEM_BLUE_HERB) ||
+      (x == ITEM_BLUE_HERB && y == ITEM_RED_HERB) ||
+      (x == ITEM_MIXED_HERB && y == ITEM_GREEN_HERB) ||
+      (x == ITEM_GREEN_HERB && y == ITEM_MIXED_HERB) ||
+      (x == ITEM_MIXED_HERB_GR && y == ITEM_BLUE_HERB) ||
+      (x == ITEM_BLUE_HERB && y == ITEM_MIXED_HERB_GR) ||
+      (x == ITEM_MIXED_HERB_GB && y == ITEM_RED_HERB) ||
+      (x == ITEM_RED_HERB && y == ITEM_MIXED_HERB_GB)) {
     return true;
   }
-  int cap = item_def(ITEM_QUICKDRAW)->capacity;
-  if (a->id == ITEM_LC_AMMO && b->id == ITEM_QUICKDRAW) {
-    return a->count > 0 && b->count < cap;
+  if ((x == ITEM_GUNPOWDER && y == ITEM_GUNPOWDER) ||
+      (x == ITEM_GUNPOWDER && y == ITEM_HG_GUNPOWDER_W) ||
+      (x == ITEM_HG_GUNPOWDER_W && y == ITEM_GUNPOWDER) ||
+      (x == ITEM_HG_GUNPOWDER_W && y == ITEM_HG_GUNPOWDER_W)) {
+    return true;
   }
-  if (a->id == ITEM_QUICKDRAW && b->id == ITEM_LC_AMMO) {
-    return b->count > 0 && a->count < cap;
+  if ((x == ITEM_SPEED_LOADER && y == ITEM_SLS60 && !b->upgraded) ||
+      (x == ITEM_SLS60 && y == ITEM_SPEED_LOADER && !a->upgraded)) {
+    return true;
+  }
+  int qcap = item_def(ITEM_QUICKDRAW)->capacity;
+  if ((x == ITEM_LC_AMMO && y == ITEM_QUICKDRAW && a->count > 0 &&
+       b->count < qcap) ||
+      (x == ITEM_QUICKDRAW && y == ITEM_LC_AMMO && b->count > 0 &&
+       a->count < qcap)) {
+    return true;
+  }
+  int gcap = item_def(ITEM_GM79)->capacity;
+  if ((x == ITEM_FLAME_ROUNDS && y == ITEM_GM79 && a->count > 0 &&
+       b->count < gcap) ||
+      (x == ITEM_GM79 && y == ITEM_FLAME_ROUNDS && b->count > 0 &&
+       a->count < gcap)) {
+    return true;
   }
   return false;
 }
@@ -365,7 +400,8 @@ static void do_save(Game *g, int slot) {
 /* Item box helpers                                                    */
 /* ------------------------------------------------------------------ */
 
-static void box_add_entry(Game *g, ItemId id, int count, bool used) {
+static void box_add_entry(Game *g, ItemId id, int count, bool used,
+                          bool upgraded) {
   const ItemDef *d = item_def(id);
   if (!d) {
     return;
@@ -386,6 +422,7 @@ static void box_add_entry(Game *g, ItemId id, int count, bool used) {
   e->count = count;
   e->equipped = false;
   e->used = used;
+  e->upgraded = upgraded;
 }
 
 static void box_remove_entry(Game *g, int idx) {
@@ -527,9 +564,7 @@ static void update_rooms(Game *g, float dt) {
       r->revealed = true;
       r->reveal = 0.0f;
     }
-    if (r->floor == FLOOR_B1) {
-      g->b1_discovered = true;
-    }
+    g->floor_discovered[r->floor] = true;
   }
   for (int i = 0; i < ROOM_COUNT; i++) {
     Room *r = &g->world.rooms[i];
@@ -646,11 +681,23 @@ static void compute_near(Game *g) {
   }
   for (int i = 0; i < DOOR_COUNT; i++) {
     Door *d = &g->world.doors[i];
-    if (d->floor != f || d->state != DOOR_LOCKED) {
+    if (d->floor != f) {
+      continue;
+    }
+    if (d->mark == DMARK_VAULT) {
+      if (g->current_room != d->room_a) {
+        continue;
+      }
+    } else if (d->state != DOOR_LOCKED) {
       continue;
     }
     const Room *ra = &g->world.rooms[d->room_a];
-    if (!ra->revealed || ra->reveal < 0.35f) {
+    bool room_vis = ra->revealed && ra->reveal >= 0.35f;
+    if (d->room_b >= 0) {
+      const Room *rb = &g->world.rooms[d->room_b];
+      room_vis = room_vis || (rb->revealed && rb->reveal >= 0.35f);
+    }
+    if (!room_vis) {
       continue;
     }
     float dx = g->px - d->x;
@@ -662,8 +709,58 @@ static void compute_near(Game *g) {
       g->near_index = i;
       g->near_wx = d->x;
       g->near_wy = d->y;
+      const char *act = "Locked Door";
+      if (d->mark == DMARK_VAULT) {
+        act = "Vault Through Window";
+      } else if (d->mark == DMARK_ONEWAY_BAR) {
+        act = "Barred Door";
+      } else if (d->id == 10) {
+        act = "Chained Door";
+      }
+      snprintf(g->near_action, sizeof(g->near_action), "%s", act);
+    }
+  }
+  for (int i = 0; i < WINDOW_COUNT; i++) {
+    WindowSpot *win = &g->world.windows[i];
+    if (win->boarded || win->floor != f) {
+      continue;
+    }
+    const Room *r = &g->world.rooms[win->room_id];
+    if (!r->revealed || r->reveal < 0.35f) {
+      continue;
+    }
+    float dx = g->px - win->x;
+    float dy = g->py - win->y;
+    float d2 = dx * dx + dy * dy;
+    if (d2 <= WINDOW_RANGE * WINDOW_RANGE && d2 < best) {
+      best = d2;
+      g->near_kind = NEAR_WINDOW;
+      g->near_index = i;
+      g->near_wx = win->x;
+      g->near_wy = win->y;
+      snprintf(g->near_action, sizeof(g->near_action), "Board Window");
+    }
+  }
+  for (int i = 0; i < PUZZLE_COUNT; i++) {
+    PuzzleSpot *p = &g->world.puzzles[i];
+    if (p->solved || p->floor != f) {
+      continue;
+    }
+    const Room *r = &g->world.rooms[p->room_id];
+    if (!r->revealed || r->reveal < 0.35f) {
+      continue;
+    }
+    float dx = g->px - p->x;
+    float dy = g->py - p->y;
+    float d2 = dx * dx + dy * dy;
+    if (d2 <= PUZZLE_RANGE * PUZZLE_RANGE && d2 < best) {
+      best = d2;
+      g->near_kind = NEAR_PUZZLE;
+      g->near_index = i;
+      g->near_wx = p->x;
+      g->near_wy = p->y;
       snprintf(g->near_action, sizeof(g->near_action), "%s",
-               d->id == 10 ? "Chained Door" : "Locked Door");
+               p->label ? p->label : "Puzzle");
     }
   }
 }
@@ -688,17 +785,18 @@ static void teleport_player(Game *g, FloorId to, float x, float y) {
   g->cam_y += dy;
   g->grid_off_x = fmodf(g->grid_off_x + dx, MAP_GRID_SPACING);
   g->grid_off_y = fmodf(g->grid_off_y + dy, MAP_GRID_SPACING);
-  if (to == FLOOR_B1) {
-    g->b1_discovered = true;
-  }
+  g->floor_discovered[to] = true;
+  g->current_room = world_room_at(&g->world, to, x, y);
 }
 
 static bool in_band(float v, float a, float b) {
   return v >= a - 0.05f && v <= b + 0.05f;
 }
 
-static void check_stairs(Game *g, float prev_x, float new_x, float dir_x) {
-  float y = g->py;
+static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
+                         float new_y, float dir_x, float dir_y) {
+  float x = new_x;
+  float y = new_y;
   if (g->player_floor == FLOOR_1F) {
     if (in_band(y, 320.0f, 340.0f)) {
       if (dir_x > 0.15f && prev_x < 242.0f && new_x >= 242.0f) {
@@ -715,7 +813,51 @@ static void check_stairs(Game *g, float prev_x, float new_x, float dir_x) {
         return;
       }
     }
-  } else {
+    if (in_band(y, 214.0f, 229.0f)) {
+      if (dir_x < -0.15f && prev_x > 600.0f && new_x <= 600.0f) {
+        teleport_player(g, FLOOR_2F, 602.0f, y);
+        return;
+      }
+    }
+    if ((in_band(x, 266.0f, 284.0f) || in_band(x, 338.0f, 356.0f)) &&
+        dir_y < -0.15f && prev_y > 104.0f && new_y <= 104.0f) {
+      teleport_player(g, FLOOR_2F, x, 100.0f);
+      return;
+    }
+    if (in_band(y, 6.0f, 22.0f) && dir_x > 0.15f && prev_x < 230.0f &&
+        new_x >= 230.0f) {
+      teleport_player(g, FLOOR_2F, 195.0f, 46.0f);
+      return;
+    }
+  } else if (g->player_floor == FLOOR_2F) {
+    if (in_band(y, 214.0f, 229.0f)) {
+      if (dir_x > 0.15f && prev_x < 624.0f && new_x >= 624.0f) {
+        teleport_player(g, FLOOR_1F, 622.0f, y);
+        return;
+      }
+    }
+    if ((in_band(x, 266.0f, 284.0f) || in_band(x, 338.0f, 356.0f)) &&
+        dir_y > 0.15f && prev_y < 132.0f && new_y >= 132.0f) {
+      teleport_player(g, FLOOR_1F, x, 138.0f);
+      return;
+    }
+    if (in_band(x, 186.0f, 204.0f) && dir_y < -0.15f && prev_y > 22.0f &&
+        new_y <= 22.0f) {
+      teleport_player(g, FLOOR_1F, 222.0f, 14.0f);
+      return;
+    }
+    if (in_band(x, 228.0f, 244.0f) && dir_y < -0.15f && prev_y > 22.0f &&
+        new_y <= 22.0f) {
+      teleport_player(g, FLOOR_3F, 236.0f, 13.0f);
+      return;
+    }
+  } else if (g->player_floor == FLOOR_3F) {
+    if (in_band(x, 228.0f, 244.0f) && dir_y > 0.15f && prev_y < 34.0f &&
+        new_y >= 34.0f) {
+      teleport_player(g, FLOOR_2F, 236.0f, 46.0f);
+      return;
+    }
+  } else if (g->player_floor == FLOOR_B1) {
     if (in_band(y, 320.0f, 340.0f)) {
       if (prev_x > 216.0f && new_x <= 216.0f) {
         teleport_player(g, FLOOR_1F, 232.0f, y);
@@ -734,6 +876,33 @@ static void check_stairs(Game *g, float prev_x, float new_x, float dir_x) {
   }
 }
 
+static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
+  if (!d || !st || st->id != d->required_item ||
+      d->state == DOOR_UNLOCKED) {
+    return false;
+  }
+  if (d->required_item == ITEM_COURTYARD_KEY ||
+      d->required_item == ITEM_ELECTRICAL_PART) {
+    st->used = true;
+  }
+  d->state = DOOR_UNLOCKED;
+  d->passable = true;
+  g->near_kind = NEAR_NONE;
+  if (g->screen != SCR_MAP) {
+    open_map(g);
+  }
+  if (d->id == 2) {
+    game_toast(g, "Unlocked the courtyard gate.");
+  } else if (d->id == 10 || d->id == 5 || d->id == 20) {
+    game_toast(g, "Cut the chain.");
+  } else if (d->id == 12) {
+    game_toast(g, "Opened the shutter.");
+  } else {
+    game_toast(g, "Unlocked the door.");
+  }
+  return true;
+}
+
 static bool apply_use_item(Game *g, int ctx, int slot) {
   if (slot < 0 || slot >= INV_SLOTS) {
     return false;
@@ -743,27 +912,10 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
     return false;
   }
   if (ctx == USE_DOOR2 && st->id == ITEM_COURTYARD_KEY) {
-    st->used = true;
-    Door *d = &g->world.doors[2];
-    d->state = DOOR_UNLOCKED;
-    d->passable = true;
-    g->near_kind = NEAR_NONE;
-    if (g->screen != SCR_MAP) {
-      open_map(g);
-    }
-    game_toast(g, "Unlocked the courtyard gate.");
-    return true;
+    return unlock_door_with_item(g, &g->world.doors[2], st);
   }
   if (ctx == USE_DOOR10 && st->id == ITEM_CUTTING_TOOL) {
-    Door *d = &g->world.doors[10];
-    d->state = DOOR_UNLOCKED;
-    d->passable = true;
-    g->near_kind = NEAR_NONE;
-    if (g->screen != SCR_MAP) {
-      open_map(g);
-    }
-    game_toast(g, "Cut the chain.");
-    return true;
+    return unlock_door_with_item(g, &g->world.doors[10], st);
   }
   if (ctx == USE_TYPEWRITER && st->id == ITEM_INK_RIBBON && st->count > 0) {
     g->save_sel = 0;
@@ -779,6 +931,89 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
   return false;
 }
 
+static bool complete_puzzle(Game *g, int pidx) {
+  if (pidx < 0 || pidx >= PUZZLE_COUNT) {
+    return false;
+  }
+  PuzzleSpot *p = &g->world.puzzles[pidx];
+  if (p->solved) {
+    return true;
+  }
+  if (p->kind == PUZ_DIAL && (p->id == 0 || p->id == 1)) {
+    int other = p->id == 0 ? 1 : 0;
+    bool other_solved = g->world.puzzles[other].solved;
+    if (!other_solved) {
+      p->solved = true;
+      g->puzzles_solved++;
+      if (g->screen != SCR_MAP) {
+        open_map(g);
+      }
+      game_toast(g, p->id == 0 ? "Left lock opened." : "Right lock opened.");
+      return true;
+    }
+    int slot = inv_add_stack(g, ITEM_SPEED_LOADER, 1, false, false);
+    if (slot < 0) {
+      game_toast(g, "Inventory is full.");
+      return false;
+    }
+    p->solved = true;
+    g->puzzles_solved++;
+    if (g->screen != SCR_MAP) {
+      open_map(g);
+    }
+    game_toast(g, "Obtained Speed Loader (SLS 60).");
+    return true;
+  }
+  if (p->kind == PUZ_INFO) {
+    p->solved = true;
+    g->puzzles_solved++;
+    g->near_kind = NEAR_NONE;
+    game_toast(g, p->info_msg ? p->info_msg : "");
+    return true;
+  }
+  if (p->reward1 == ITEM_HIP_POUCH) {
+    if (g->inv_capacity < INV_SLOTS) {
+      g->inv_capacity += 2;
+      if (g->inv_capacity > INV_SLOTS) {
+        g->inv_capacity = INV_SLOTS;
+      }
+    }
+    p->solved = true;
+    g->puzzles_solved++;
+    if (g->screen != SCR_MAP) {
+      open_map(g);
+    }
+    game_toast(g, "Inventory expanded! (+2 slots)");
+    return true;
+  }
+  if (p->reward1 != ITEM_NONE &&
+      inv_add_stack(g, p->reward1, p->reward1_count, false, false) < 0) {
+    game_toast(g, "Inventory is full.");
+    return false;
+  }
+  if (p->reward2 != ITEM_NONE &&
+      inv_add_stack(g, p->reward2, p->reward2_count, false, false) < 0) {
+    game_toast(g, "Inventory is full.");
+    return false;
+  }
+  p->solved = true;
+  g->puzzles_solved++;
+  if (g->screen != SCR_MAP) {
+    open_map(g);
+  }
+  g->near_kind = NEAR_NONE;
+  if (p->reward1 != ITEM_NONE) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Obtained %s.", item_def(p->reward1)->name);
+    game_toast(g, buf);
+  } else if (p->reward2 != ITEM_NONE) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Obtained %s.", item_def(p->reward2)->name);
+    game_toast(g, buf);
+  }
+  return true;
+}
+
 static void do_map_interact(Game *g) {
   if (g->near_kind == NEAR_ITEM) {
     int wi = g->near_index;
@@ -787,6 +1022,29 @@ static void do_map_interact(Game *g) {
     }
     WorldItem *it = &g->world.items[wi];
     if (it->collected) {
+      return;
+    }
+    if (it->item == ITEM_MAP_1F) {
+      it->collected = true;
+      g->near_kind = NEAR_NONE;
+      for (int i = 0; i < ROOM_COUNT; i++) {
+        if (g->world.rooms[i].floor == FLOOR_1F) {
+          g->world.rooms[i].outlined = true;
+        }
+      }
+      game_toast(g, "Obtained Police Station 1F Map.");
+      return;
+    }
+    if (it->item == ITEM_HIP_POUCH) {
+      it->collected = true;
+      g->near_kind = NEAR_NONE;
+      if (g->inv_capacity < INV_SLOTS) {
+        g->inv_capacity += 2;
+        if (g->inv_capacity > INV_SLOTS) {
+          g->inv_capacity = INV_SLOTS;
+        }
+      }
+      game_toast(g, "Inventory expanded! (+2 slots)");
       return;
     }
     int slot = inv_add_stack(g, it->item, it->count, false, false);
@@ -834,13 +1092,36 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_DOOR) {
     Door *d = &g->world.doors[g->near_index];
+    if (d->mark == DMARK_VAULT) {
+      teleport_player(g, d->floor, d->x + 6.0f, d->y);
+      g->near_kind = NEAR_NONE;
+      return;
+    }
     if (d->state != DOOR_LOCKED) {
       return;
     }
+    if (d->mark == DMARK_ONEWAY_BAR) {
+      if (g->current_room == d->room_b) {
+        d->state = DOOR_UNLOCKED;
+        d->passable = true;
+        g->near_kind = NEAR_NONE;
+        game_toast(g, "Unlocked the door.");
+      } else {
+        game_toast(g, "Locked from the other side.");
+      }
+      return;
+    }
+    if (d->mark == DMARK_CLUB) {
+      game_toast(g, "Club Key is required.");
+      return;
+    }
+    if (d->mark == DMARK_HEART) {
+      game_toast(g, "Heart Key is required.");
+      return;
+    }
     if (d->required_item != ITEM_NONE) {
-      int ctx = (d->id == 2) ? USE_DOOR2 : USE_DOOR10;
       int slot = game_find_item_slot(g, d->required_item);
-      if (slot >= 0 && apply_use_item(g, ctx, slot)) {
+      if (slot >= 0 && unlock_door_with_item(g, d, &g->inv[slot])) {
         return;
       }
       if (d->id == 2) {
@@ -851,20 +1132,91 @@ static void do_map_interact(Game *g) {
     } else {
       game_toast(g, "It's locked.");
     }
+    return;
+  }
+  if (g->near_kind == NEAR_WINDOW) {
+    int wi = g->near_index;
+    if (wi < 0 || wi >= WINDOW_COUNT) {
+      return;
+    }
+    WindowSpot *win = &g->world.windows[wi];
+    if (win->boarded) {
+      return;
+    }
+    int slot = game_find_item_slot(g, ITEM_WOODEN_BOARDS);
+    if (slot < 0) {
+      game_toast(g, "Wooden Boards are required.");
+      return;
+    }
+    if (g->inv[slot].count > 1) {
+      g->inv[slot].count--;
+    } else {
+      inv_clear_slot(&g->inv[slot]);
+    }
+    inv_update_count(g);
+    win->boarded = true;
+    g->boards_used++;
+    g->near_kind = NEAR_NONE;
+    game_toast(g, "Boarded up the window.");
+    return;
+  }
+  if (g->near_kind == NEAR_PUZZLE) {
+    int pi = g->near_index;
+    if (pi < 0 || pi >= PUZZLE_COUNT) {
+      return;
+    }
+    PuzzleSpot *p = &g->world.puzzles[pi];
+    if (p->solved) {
+      return;
+    }
+    if (p->kind == PUZ_DIAL) {
+      g->active_puzzle = pi;
+      g->dial_letters[0] = 'A';
+      g->dial_letters[1] = 'A';
+      g->dial_letters[2] = 'A';
+      g->dial_sel = 0;
+      g->screen = SCR_DIAL;
+      g->active_tab = -1;
+      g->ui_fade = 0.0f;
+      clear_transient(g);
+      return;
+    }
+    if (p->kind == PUZ_SAFE) {
+      g->active_puzzle = pi;
+      g->safe_dial = 0;
+      g->safe_step = 0;
+      g->safe_last_dir = 0;
+      g->screen = SCR_SAFE;
+      g->active_tab = -1;
+      g->ui_fade = 0.0f;
+      clear_transient(g);
+      return;
+    }
+    if (p->kind == PUZ_KEYCARD) {
+      int slot = game_find_item_slot(g, ITEM_KEY_CARD);
+      if (slot < 0) {
+        game_toast(g, "A Key Card is required.");
+        return;
+      }
+      g->inv[slot].used = true;
+      complete_puzzle(g, pi);
+      return;
+    }
+    if (p->kind == PUZ_INFO) {
+      complete_puzzle(g, pi);
+      return;
+    }
   }
 }
-
-/* ------------------------------------------------------------------ */
-/* Screen input handlers                                               */
-/* ------------------------------------------------------------------ */
 
 static void grid_nav(int *sel, const Input *in) {
   int col = (*sel) % 4;
   int row = (*sel) / 4;
-  if (row < 0 || row > 1) row = 0;
+  if (row < 0 || row > 2) row = 0;
   if (nav_left(in)) col = (col + 3) % 4;
   if (nav_right(in)) col = (col + 1) % 4;
-  if (nav_up(in) || nav_down(in)) row ^= 1;
+  if (nav_up(in)) row = (row + 2) % 3;
+  if (nav_down(in)) row = (row + 1) % 3;
   *sel = row * 4 + col;
 }
 
@@ -1115,6 +1467,7 @@ static void update_map(Game *g, const Input *in, float dt) {
       FloorId floor_before = g->player_floor;
       for (int s = 0; s < steps; s++) {
         float prev_x = g->px;
+        float prev_y = g->py;
         float moved_x = 0.0f, moved_y = 0.0f;
         world_move_circle(&g->world, g->player_floor, &g->px, &g->py,
                           sub_x, sub_y, PLAYER_RADIUS, walls, nwalls,
@@ -1125,7 +1478,7 @@ static void update_map(Game *g, const Input *in, float dt) {
                          fabsf(moved_y) < fabsf(sub_y) * 0.35f;
         doorway_corner_assist(g, walls, nwalls, move_x, move_y, blocked_x,
                               blocked_y, sub_dt);
-        check_stairs(g, prev_x, g->px, move_x);
+        check_stairs(g, prev_x, prev_y, g->px, g->py, move_x, move_y);
         if (g->player_floor != floor_before) {
           break;
         }
@@ -1154,21 +1507,33 @@ static void update_map(Game *g, const Input *in, float dt) {
     reset_map_view(g);
   }
 
-  if (g->b1_discovered) {
-    static const FloorId floors[] = { FLOOR_1F, FLOOR_B1 };
-    const int nfloors = 2;
-    int idx = 0;
-    for (int i = 0; i < nfloors; i++) {
-      if (floors[i] == g->view_floor) {
-        idx = i;
-        break;
+  {
+    static const FloorId order[FLOOR_COUNT] = {
+      FLOOR_3F, FLOOR_2F, FLOOR_1F, FLOOR_B1
+    };
+    FloorId discovered[FLOOR_COUNT];
+    int nd = 0;
+    for (int i = 0; i < FLOOR_COUNT; i++) {
+      if (g->floor_discovered[order[i]]) {
+        discovered[nd++] = order[i];
       }
     }
-    if (kp(in, SAPP_KEYCODE_LEFT_BRACKET) || kp(in, SAPP_KEYCODE_PAGE_UP)) {
-      g->view_floor = floors[(idx + nfloors - 1) % nfloors];
-    }
-    if (kp(in, SAPP_KEYCODE_RIGHT_BRACKET) || kp(in, SAPP_KEYCODE_PAGE_DOWN)) {
-      g->view_floor = floors[(idx + 1) % nfloors];
+    if (nd > 1) {
+      int idx = 0;
+      for (int i = 0; i < nd; i++) {
+        if (discovered[i] == g->view_floor) {
+          idx = i;
+          break;
+        }
+      }
+      if (kp(in, SAPP_KEYCODE_LEFT_BRACKET) ||
+          kp(in, SAPP_KEYCODE_PAGE_UP)) {
+        g->view_floor = discovered[(idx + nd - 1) % nd];
+      }
+      if (kp(in, SAPP_KEYCODE_RIGHT_BRACKET) ||
+          kp(in, SAPP_KEYCODE_PAGE_DOWN)) {
+        g->view_floor = discovered[(idx + 1) % nd];
+      }
     }
   }
 
@@ -1194,16 +1559,76 @@ static void update_map(Game *g, const Input *in, float dt) {
 static void do_combine(Game *g, int src, int dst) {
   ItemStack *a = &g->inv[src];
   ItemStack *b = &g->inv[dst];
-  if ((a->id == ITEM_RED_HERB && b->id == ITEM_BLUE_HERB) ||
-      (a->id == ITEM_BLUE_HERB && b->id == ITEM_RED_HERB)) {
-    a->id = ITEM_MIXED_HERB;
+  ItemId x = a->id;
+  ItemId y = b->id;
+  ItemId herb_res = ITEM_NONE;
+  if ((x == ITEM_GREEN_HERB && y == ITEM_RED_HERB) ||
+      (x == ITEM_RED_HERB && y == ITEM_GREEN_HERB)) {
+    herb_res = ITEM_MIXED_HERB_GR;
+  } else if ((x == ITEM_GREEN_HERB && y == ITEM_BLUE_HERB) ||
+             (x == ITEM_BLUE_HERB && y == ITEM_GREEN_HERB)) {
+    herb_res = ITEM_MIXED_HERB_GB;
+  } else if ((x == ITEM_RED_HERB && y == ITEM_BLUE_HERB) ||
+             (x == ITEM_BLUE_HERB && y == ITEM_RED_HERB)) {
+    herb_res = ITEM_MIXED_HERB;
+  } else if ((x == ITEM_MIXED_HERB && y == ITEM_GREEN_HERB) ||
+             (x == ITEM_GREEN_HERB && y == ITEM_MIXED_HERB) ||
+             (x == ITEM_MIXED_HERB_GR && y == ITEM_BLUE_HERB) ||
+             (x == ITEM_BLUE_HERB && y == ITEM_MIXED_HERB_GR) ||
+             (x == ITEM_MIXED_HERB_GB && y == ITEM_RED_HERB) ||
+             (x == ITEM_RED_HERB && y == ITEM_MIXED_HERB_GB)) {
+    herb_res = ITEM_MIXED_HERB_GRB;
+  }
+  if (herb_res != ITEM_NONE) {
+    char buf[160];
+    a->id = herb_res;
     a->count = 1;
     a->equipped = false;
     a->used = false;
+    a->upgraded = false;
     inv_clear_slot(b);
     inv_update_count(g);
     g->items_sel = src;
-    game_toast(g, "Made Mixed Herb (R+B).");
+    snprintf(buf, sizeof(buf), "Made %s.", item_def(herb_res)->name);
+    game_toast(g, buf);
+    return;
+  }
+  ItemId powder_res = ITEM_NONE;
+  int powder_count = 0;
+  if (x == ITEM_GUNPOWDER && y == ITEM_GUNPOWDER) {
+    powder_res = ITEM_LC_AMMO;
+    powder_count = 15;
+  } else if ((x == ITEM_GUNPOWDER && y == ITEM_HG_GUNPOWDER_W) ||
+             (x == ITEM_HG_GUNPOWDER_W && y == ITEM_GUNPOWDER)) {
+    powder_res = ITEM_FLAME_ROUNDS;
+    powder_count = 3;
+  } else if (x == ITEM_HG_GUNPOWDER_W && y == ITEM_HG_GUNPOWDER_W) {
+    powder_res = ITEM_SMG_AMMO;
+    powder_count = 50;
+  }
+  if (powder_res != ITEM_NONE) {
+    char buf[160];
+    a->id = powder_res;
+    a->count = powder_count;
+    a->equipped = false;
+    a->used = false;
+    a->upgraded = false;
+    inv_clear_slot(b);
+    inv_update_count(g);
+    g->items_sel = src;
+    snprintf(buf, sizeof(buf), "Made %s.", item_def(powder_res)->name);
+    game_toast(g, buf);
+    return;
+  }
+  if ((x == ITEM_SPEED_LOADER && y == ITEM_SLS60) ||
+      (x == ITEM_SLS60 && y == ITEM_SPEED_LOADER)) {
+    ItemStack *gun = x == ITEM_SLS60 ? a : b;
+    ItemStack *part = x == ITEM_SPEED_LOADER ? a : b;
+    gun->upgraded = true;
+    inv_clear_slot(part);
+    inv_update_count(g);
+    g->items_sel = x == ITEM_SLS60 ? src : dst;
+    game_toast(g, "Attached Speed Loader to SLS 60.");
     return;
   }
   ItemStack *ammo = NULL;
@@ -1214,9 +1639,15 @@ static void do_combine(Game *g, int src, int dst) {
   } else if (a->id == ITEM_QUICKDRAW && b->id == ITEM_LC_AMMO) {
     ammo = b;
     gun = a;
+  } else if (a->id == ITEM_FLAME_ROUNDS && b->id == ITEM_GM79) {
+    ammo = a;
+    gun = b;
+  } else if (a->id == ITEM_GM79 && b->id == ITEM_FLAME_ROUNDS) {
+    ammo = b;
+    gun = a;
   }
   if (ammo && gun) {
-    int cap = item_def(ITEM_QUICKDRAW)->capacity;
+    int cap = item_def(gun->id)->capacity;
     int need = gun->count < cap ? cap - gun->count : 0;
     int take = ammo->count < need ? ammo->count : need;
     gun->count += take;
@@ -1232,7 +1663,8 @@ static void do_combine(Game *g, int src, int dst) {
     } else {
       g->items_sel = src;
     }
-    game_toast(g, "Reloaded Quickdraw Army.");
+    game_toast(g, gun->id == ITEM_GM79 ? "Reloaded GM 79."
+                                       : "Reloaded Quickdraw Army.");
   }
 }
 
@@ -1246,12 +1678,23 @@ static void execute_item_action(Game *g, int action) {
   char buf[160];
   switch (action) {
     case ACT_USE:
-      if (st->id == ITEM_MIXED_HERB) {
-        inv_clear_slot(st);
+      if (st->id == ITEM_MIXED_HERB || st->id == ITEM_FIRST_AID ||
+          st->id == ITEM_GREEN_HERB || st->id == ITEM_MIXED_HERB_GR ||
+          st->id == ITEM_MIXED_HERB_GB || st->id == ITEM_MIXED_HERB_GRB) {
+        if (st->id == ITEM_MIXED_HERB) {
+          game_toast(g, "Used Mixed Herb (R+B). Defense boosted.");
+        } else {
+          snprintf(buf, sizeof(buf), "Used %s.", d->name);
+          game_toast(g, buf);
+        }
+        if (st->count > 1) {
+          st->count--;
+        } else {
+          inv_clear_slot(st);
+        }
         inv_update_count(g);
         g->buff_timer = 120.0f;
         g->action_open = false;
-        game_toast(g, "Used Mixed Herb (R+B). Defense boosted.");
       }
       break;
     case ACT_EQUIP:
@@ -1463,7 +1906,10 @@ static void update_itembox(Game *g, const Input *in) {
   }
   if (nav_up(in)) {
     if (g->box_side == 0) {
-      g->box_sel_inv ^= 4; /* toggle row 0 <-> row 1, same column */
+      int row = g->box_sel_inv / 4;
+      int col = g->box_sel_inv % 4;
+      row = (row + 2) % 3;
+      g->box_sel_inv = row * 4 + col;
     } else if (g->box_count > 0) {
       g->box_sel_row = (g->box_sel_row + g->box_count - 1) % g->box_count;
     }
@@ -1471,7 +1917,10 @@ static void update_itembox(Game *g, const Input *in) {
   }
   if (nav_down(in)) {
     if (g->box_side == 0) {
-      g->box_sel_inv ^= 4;
+      int row = g->box_sel_inv / 4;
+      int col = g->box_sel_inv % 4;
+      row = (row + 1) % 3;
+      g->box_sel_inv = row * 4 + col;
     } else if (g->box_count > 0) {
       g->box_sel_row = (g->box_sel_row + 1) % g->box_count;
     }
@@ -1491,10 +1940,11 @@ static void update_itembox(Game *g, const Input *in) {
       ItemId id = st->id;
       int count = st->count;
       bool used = st->used;
+      bool upgraded = st->upgraded;
       snprintf(buf, sizeof(buf), "Stored %s.", item_def(id)->name);
       inv_clear_slot(st);
       inv_update_count(g);
-      box_add_entry(g, id, count, used);
+      box_add_entry(g, id, count, used, upgraded);
       game_toast(g, buf);
     } else {
       if (g->box_count <= 0 || g->box_sel_row < 0 || g->box_sel_row >= g->box_count) {
@@ -1504,11 +1954,13 @@ static void update_itembox(Game *g, const Input *in) {
       ItemId id = e->id;
       int count = e->count;
       bool used = e->used;
+      bool upgraded = e->upgraded;
       int slot = inv_add_stack(g, id, count, used, false);
       if (slot < 0) {
         game_toast(g, "Inventory is full.");
         return;
       }
+      g->inv[slot].upgraded = upgraded;
       snprintf(buf, sizeof(buf), "Took out %s.", item_def(id)->name);
       box_remove_entry(g, g->box_sel_row);
       box_clamp(g);
@@ -1556,6 +2008,76 @@ static void update_pickup(Game *g, const Input *in) {
   }
   it->collected = true;
   open_map(g);
+}
+
+static void update_dial(Game *g, const Input *in) {
+  if (k_cancel(in)) {
+    open_map(g);
+    return;
+  }
+  if (nav_left(in)) {
+    g->dial_sel = (g->dial_sel + 2) % 3;
+  }
+  if (nav_right(in)) {
+    g->dial_sel = (g->dial_sel + 1) % 3;
+  }
+  int delta = 0;
+  if (nav_up(in)) delta = 1;
+  if (nav_down(in)) delta = -1;
+  if (delta != 0) {
+    int v = g->dial_letters[g->dial_sel] - 'A';
+    v = (v + delta + 26) % 26;
+    g->dial_letters[g->dial_sel] = (char)('A' + v);
+  }
+  if (k_confirm(in)) {
+    if (g->active_puzzle < 0 || g->active_puzzle >= PUZZLE_COUNT) {
+      open_map(g);
+      return;
+    }
+    PuzzleSpot *p = &g->world.puzzles[g->active_puzzle];
+    if (strncmp(g->dial_letters, p->code, 3) == 0) {
+      complete_puzzle(g, g->active_puzzle);
+    } else {
+      game_toast(g, "Wrong combination.");
+    }
+  }
+}
+
+static void update_safe(Game *g, const Input *in) {
+  if (k_cancel(in)) {
+    open_map(g);
+    return;
+  }
+  if (kp(in, SAPP_KEYCODE_A) || kp(in, SAPP_KEYCODE_LEFT)) {
+    g->safe_dial = (g->safe_dial + 1) % 16;
+    g->safe_last_dir = -1;
+  }
+  if (kp(in, SAPP_KEYCODE_D) || kp(in, SAPP_KEYCODE_RIGHT)) {
+    g->safe_dial = (g->safe_dial + 15) % 16;
+    g->safe_last_dir = 1;
+  }
+  if (k_confirm(in)) {
+    if (g->active_puzzle < 0 || g->active_puzzle >= PUZZLE_COUNT) {
+      open_map(g);
+      return;
+    }
+    PuzzleSpot *p = &g->world.puzzles[g->active_puzzle];
+    int step = p->steps[g->safe_step];
+    int want_dir = step < 0 ? -1 : 1;
+    int want_num = step < 0 ? -step : step;
+    if (g->safe_last_dir == want_dir && g->safe_dial == want_num) {
+      g->safe_step++;
+      if (g->safe_step >= 3) {
+        complete_puzzle(g, g->active_puzzle);
+      } else {
+        g->safe_last_dir = 0;
+      }
+    } else {
+      game_toast(g, "Wrong combination.");
+      g->safe_step = 0;
+      g->safe_last_dir = 0;
+    }
+  }
 }
 
 static void update_save(Game *g, const Input *in) {
@@ -1630,7 +2152,7 @@ void game_init(Game *g) {
   g->facing = 0.0f;
   g->player_floor = FLOOR_1F;
   g->view_floor = FLOOR_1F;
-  g->b1_discovered = false;
+  g->floor_discovered[FLOOR_1F] = true;
   g->run_latched = false;
   g->was_moving = false;
   g->turning_in_place = false;
@@ -1663,6 +2185,7 @@ void game_init(Game *g) {
   g->inv[0].id = ITEM_SLS60;
   g->inv[0].count = 5;
   g->inv[0].equipped = true;
+  g->inv_capacity = 8;
   g->inv_count = 1;
   g->box[0].id = ITEM_SAMURAI_EDGE;
   g->box[0].count = 0;
@@ -1693,6 +2216,16 @@ void game_init(Game *g) {
   g->use_ctx = 0;
   g->use_sel = 0;
   g->pickup_item = -1;
+  g->active_puzzle = -1;
+  g->dial_letters[0] = 'A';
+  g->dial_letters[1] = 'A';
+  g->dial_letters[2] = 'A';
+  g->dial_sel = 0;
+  g->safe_dial = 0;
+  g->safe_step = 0;
+  g->safe_last_dir = 0;
+  g->boards_used = 0;
+  g->puzzles_solved = 0;
   g->save_sel = 0;
   g->overwrite_modal = false;
   g->overwrite_choice = 1;
@@ -1768,6 +2301,12 @@ void game_update(Game *g, const Input *in, float dt) {
       break;
     case SCR_PAUSE:
       update_pause(g, in);
+      break;
+    case SCR_DIAL:
+      update_dial(g, in);
+      break;
+    case SCR_SAFE:
+      update_safe(g, in);
       break;
     default:
       break;
