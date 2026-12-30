@@ -524,6 +524,7 @@ static const char *screen_name(Screen s) {
     case SCR_DIAL: return "dial";
     case SCR_SAFE: return "safe";
     case SCR_LOAD: return "load";
+    case SCR_COMPLETE: return "complete";
     default: return "unknown";
   }
 }
@@ -534,6 +535,9 @@ static const char *floor_name(FloorId f) {
     case FLOOR_1F: return "1F";
     case FLOOR_2F: return "2F";
     case FLOOR_3F: return "3F";
+    case FLOOR_UG_LOWER: return "UG Lower";
+    case FLOOR_UG_MIDDLE: return "UG Middle";
+    case FLOOR_UG_UPPER: return "UG Upper";
     default: return "?";
   }
 }

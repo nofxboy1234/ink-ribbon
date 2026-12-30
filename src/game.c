@@ -27,6 +27,7 @@
 #define DOOR_RANGE 12.0f
 #define WINDOW_RANGE 11.0f
 #define PUZZLE_RANGE 12.0f
+#define PORTAL_RANGE 14.0f
 
 #define REVEAL_SECONDS 0.48f
 #define SAVE_FILE "saves.dat"
@@ -64,6 +65,15 @@ typedef struct SaveStateV1 {
   bool file_collected[WORLD_FILE_COUNT];
   bool window_boarded[WINDOW_COUNT];
   bool puzzle_solved[PUZZLE_COUNT];
+  float playtime;
+  int medallions_placed;
+  int elec_parts_placed;
+  bool power_panel_seen;
+  bool elevator_powered;
+  bool fire_extinguished;
+  bool bookcase_moved;
+  bool garage_gate_open;
+  bool game_completed;
 } SaveStateV1;
 
 static void save_state_path(char *buf, size_t n, int slot) {
@@ -320,6 +330,21 @@ bool game_combine_valid(const Game *g, int src, int dst) {
        a->count < gcap)) {
     return true;
   }
+  int mcap = item_def(ITEM_MQ11)->capacity;
+  if ((x == ITEM_SMG_AMMO && y == ITEM_MQ11 && a->count > 0 &&
+       b->count < mcap) ||
+      (x == ITEM_MQ11 && y == ITEM_SMG_AMMO && b->count > 0 &&
+       a->count < mcap)) {
+    return true;
+  }
+  if ((x == ITEM_STATUE_ARM && y == ITEM_RED_BOOK) ||
+      (x == ITEM_RED_BOOK && y == ITEM_STATUE_ARM) ||
+      (x == ITEM_RED_JEWEL && y == ITEM_BEJEWELED_BOX) ||
+      (x == ITEM_BEJEWELED_BOX && y == ITEM_RED_JEWEL) ||
+      (x == ITEM_ELECTRONIC_GADGET && y == ITEM_BATTERY) ||
+      (x == ITEM_BATTERY && y == ITEM_ELECTRONIC_GADGET)) {
+    return true;
+  }
   return false;
 }
 
@@ -395,11 +420,34 @@ int game_save_count(const Game *g) {
   return n;
 }
 
+const char *game_objective_text(const Game *g) {
+  if (g->garage_gate_open ||
+      game_find_item_slot(g, ITEM_GARAGE_CARD) >= 0) {
+    return "Rescue Sherry from the orphanage";
+  }
+  if (g->power_panel_seen) {
+    return "Find the Power Panel Parts";
+  }
+  if (g->world.rooms[39].revealed) {
+    return "Obtain the Parking Garage Key Card";
+  }
+  if (g->medallions_placed == 7) {
+    return "Find a way out";
+  }
+  if (g->medallions_placed > 0 ||
+      game_find_item_slot(g, ITEM_LION_MEDALLION) >= 0 ||
+      game_find_item_slot(g, ITEM_UNICORN_MEDALLION) >= 0 ||
+      game_find_item_slot(g, ITEM_MAIDEN_MEDALLION) >= 0) {
+    return "Activate the Goddess Statue";
+  }
+  return "Investigate the police station";
+}
+
 static bool write_save_state(const Game *g, int slot) {
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
   memcpy(st.magic, "IRSTATE2", 8);
-  st.version = 1;
+  st.version = 2;
   st.px = g->px;
   st.py = g->py;
   st.facing = g->facing;
@@ -440,6 +488,15 @@ static bool write_save_state(const Game *g, int slot) {
   for (int i = 0; i < PUZZLE_COUNT; i++) {
     st.puzzle_solved[i] = g->world.puzzles[i].solved;
   }
+  st.playtime = g->playtime;
+  st.medallions_placed = g->medallions_placed;
+  st.elec_parts_placed = g->elec_parts_placed;
+  st.power_panel_seen = g->power_panel_seen;
+  st.elevator_powered = g->elevator_powered;
+  st.fire_extinguished = g->fire_extinguished;
+  st.bookcase_moved = g->bookcase_moved;
+  st.garage_gate_open = g->garage_gate_open;
+  st.game_completed = g->game_completed;
   char path[64];
   save_state_path(path, sizeof(path), slot);
   FILE *f = fopen(path, "wb");
@@ -479,7 +536,8 @@ static void do_save(Game *g, int slot) {
   } else {
     snprintf(s->area, sizeof(s->area), "%s", "Police Station");
   }
-  snprintf(s->objective, sizeof(s->objective), "%s", "Investigate the police station");
+  snprintf(s->objective, sizeof(s->objective), "%s",
+           game_objective_text(g));
   time_t now = time(NULL);
   struct tm *tmv = localtime(&now);
   if (tmv) {
@@ -663,6 +721,9 @@ static void update_rooms(Game *g, float dt) {
       r->reveal = 0.0f;
     }
     g->floor_discovered[r->floor] = true;
+    if (room == 55) {
+      g->power_panel_seen = true;
+    }
   }
   for (int i = 0; i < ROOM_COUNT; i++) {
     Room *r = &g->world.rooms[i];
@@ -814,6 +875,10 @@ static void compute_near(Game *g) {
         act = "Vault Through Window";
       } else if (d->mark == DMARK_ONEWAY_BAR) {
         act = "Barred Door";
+      } else if (d->mark == DMARK_HAZARD) {
+        act = "Hazard Gate";
+      } else if (d->mark == DMARK_ELEC) {
+        act = "Electronic Door";
       } else if (d->required_item == ITEM_CUTTING_TOOL) {
         act = "Chained Door";
       }
@@ -863,6 +928,31 @@ static void compute_near(Game *g) {
                p->label ? p->label : "Puzzle");
     }
   }
+  for (int i = 0; i < PORTAL_COUNT; i++) {
+    PortalSpot *pt = &g->world.portals[i];
+    if (pt->floor != f) {
+      continue;
+    }
+    if (pt->lock_flag == 1 && g->medallions_placed != 7) {
+      continue;
+    }
+    const Room *r = &g->world.rooms[pt->room_id];
+    if (!r->revealed || r->reveal < 0.35f) {
+      continue;
+    }
+    float dx = g->px - pt->x;
+    float dy = g->py - pt->y;
+    float d2 = dx * dx + dy * dy;
+    if (d2 <= PORTAL_RANGE * PORTAL_RANGE && d2 < best) {
+      best = d2;
+      g->near_kind = NEAR_PORTAL;
+      g->near_index = i;
+      g->near_wx = pt->x;
+      g->near_wy = pt->y;
+      snprintf(g->near_action, sizeof(g->near_action), "%s",
+               pt->label ? pt->label : "Portal");
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -881,7 +971,7 @@ static bool do_load(Game *g, int slot) {
     fclose(f);
   }
   if (got != sizeof(st) || memcmp(st.magic, "IRSTATE2", 8) != 0 ||
-      st.version != 1 || st.player_floor < 0 ||
+      st.version != 2 || st.player_floor < 0 ||
       st.player_floor >= FLOOR_COUNT) {
     game_toast(g, "Save data unavailable.");
     return false;
@@ -928,6 +1018,15 @@ static bool do_load(Game *g, int slot) {
   for (int i = 0; i < PUZZLE_COUNT; i++) {
     g->world.puzzles[i].solved = st.puzzle_solved[i];
   }
+  g->playtime = st.playtime;
+  g->medallions_placed = st.medallions_placed;
+  g->elec_parts_placed = st.elec_parts_placed;
+  g->power_panel_seen = st.power_panel_seen;
+  g->elevator_powered = st.elevator_powered;
+  g->fire_extinguished = st.fire_extinguished;
+  g->bookcase_moved = st.bookcase_moved;
+  g->garage_gate_open = st.garage_gate_open;
+  g->game_completed = st.game_completed;
   g->view_floor = g->player_floor;
   g->cam_x = g->px;
   g->cam_y = g->py;
@@ -977,91 +1076,44 @@ static void teleport_player(Game *g, FloorId to, float x, float y) {
   g->current_room = world_room_at(&g->world, to, x, y);
 }
 
-static bool in_band(float v, float a, float b) {
-  return v >= a - 0.05f && v <= b + 0.05f;
-}
-
 static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
                          float new_y, float dir_x, float dir_y) {
-  float x = new_x;
-  float y = new_y;
-  if (g->player_floor == FLOOR_1F) {
-    if (in_band(y, 320.0f, 340.0f)) {
-      if (dir_x > 0.15f && prev_x < 242.0f && new_x >= 242.0f) {
-        teleport_player(g, FLOOR_B1, 224.0f, y);
-        return;
-      }
-      if (dir_x < -0.15f && prev_x > 370.0f && new_x <= 370.0f) {
-        teleport_player(g, FLOOR_B1, 392.0f, y);
-        return;
-      }
-    } else if (in_band(y, 21.0f, 36.0f)) {
-      if (dir_x < -0.15f && prev_x > 599.0f && new_x <= 599.0f) {
-        teleport_player(g, FLOOR_B1, 620.0f, ir_clampf(y, 24.6f, 32.4f));
-        return;
-      }
+  (void)dir_x;
+  (void)dir_y;
+  for (int i = 0; i < STAIR_LINK_COUNT; i++) {
+    const StairLink *sl = &g->world.stair_links[i];
+    if (sl->from_floor != g->player_floor) {
+      continue;
     }
-    if (in_band(y, 214.0f, 229.0f)) {
-      if (dir_x < -0.15f && prev_x > 600.0f && new_x <= 600.0f) {
-        teleport_player(g, FLOOR_2F, 602.0f, y);
-        return;
-      }
+    if (sl->from_room >= 0 && g->current_room != sl->from_room) {
+      continue;
     }
-    if ((in_band(x, 250.0f, 276.0f) || in_band(x, 346.0f, 372.0f)) &&
-        dir_y < -0.15f && prev_y > 107.0f && new_y <= 107.0f) {
-      teleport_player(g, FLOOR_2F, x, new_y);
-      return;
+    if (new_x < sl->x0 || new_x > sl->x1 ||
+        new_y < sl->y0 || new_y > sl->y1) {
+      continue;
     }
-    if (in_band(y, 6.0f, 22.0f) && dir_x > 0.15f && prev_x < 230.0f &&
-        new_x >= 230.0f) {
-      teleport_player(g, FLOOR_2F, 177.0f, 46.0f);
-      return;
+    float delta = (sl->axis == 0) ? (new_x - prev_x) : (new_y - prev_y);
+    if (sl->dir > 0 && delta <= 0.0001f) {
+      continue;
     }
-  } else if (g->player_floor == FLOOR_2F) {
-    if (in_band(y, 214.0f, 229.0f)) {
-      if (dir_x > 0.15f && prev_x < 624.0f && new_x >= 624.0f) {
-        teleport_player(g, FLOOR_1F, 622.0f, y);
-        return;
-      }
+    if (sl->dir < 0 && delta >= -0.0001f) {
+      continue;
     }
-    if ((in_band(x, 250.0f, 276.0f) || in_band(x, 346.0f, 372.0f)) &&
-        dir_y > 0.15f && prev_y < 111.0f && new_y >= 111.0f) {
-      teleport_player(g, FLOOR_1F, x, new_y);
-      return;
-    }
-    if (in_band(x, 168.0f, 186.0f) && dir_y < -0.15f && prev_y > 22.0f &&
-        new_y <= 22.0f) {
-      teleport_player(g, FLOOR_1F, 222.0f, 14.0f);
-      return;
-    }
-    if (in_band(x, 210.0f, 226.0f) && dir_y < -0.15f && prev_y > 22.0f &&
-        new_y <= 22.0f) {
-      teleport_player(g, FLOOR_3F, 218.0f, 13.0f);
-      return;
-    }
-  } else if (g->player_floor == FLOOR_3F) {
-    if (in_band(x, 210.0f, 226.0f) && dir_y > 0.15f && prev_y < 34.0f &&
-        new_y >= 34.0f) {
-      teleport_player(g, FLOOR_2F, 218.0f, 46.0f);
-      return;
-    }
-  } else if (g->player_floor == FLOOR_B1) {
-    if (in_band(y, 320.0f, 340.0f)) {
-      if (prev_x > 216.0f && new_x <= 216.0f) {
-        teleport_player(g, FLOOR_1F, 232.0f, y);
-        return;
-      }
-      if (prev_x < 400.0f && new_x >= 400.0f) {
-        teleport_player(g, FLOOR_1F, 378.0f, y);
-        return;
-      }
-    } else if (in_band(y, 21.0f, 36.0f)) {
-      if (prev_x < 635.0f && new_x >= 635.0f) {
-        teleport_player(g, FLOOR_1F, 614.0f, ir_clampf(y, 24.6f, 32.4f));
-        return;
-      }
-    }
+    float dx = sl->keep_pos ? new_x : sl->dest_x;
+    float dy = sl->keep_pos ? new_y : sl->dest_y;
+    teleport_player(g, sl->to_floor, dx, dy);
+    return;
   }
+}
+
+static void unlock_door(Game *g, int door_index) {
+  if (door_index < 0 || door_index >= DOOR_COUNT) {
+    return;
+  }
+  Door *d = &g->world.doors[door_index];
+  d->state = DOOR_UNLOCKED;
+  d->passable = d->has_gap;
+  (void)g;
 }
 
 static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
@@ -1216,6 +1268,17 @@ static void do_map_interact(Game *g) {
       game_toast(g, "Obtained Police Station 1F Map.");
       return;
     }
+    if (it->item == ITEM_MAP_B1) {
+      it->collected = true;
+      g->near_kind = NEAR_NONE;
+      for (int i = 0; i < ROOM_COUNT; i++) {
+        if (g->world.rooms[i].floor == FLOOR_B1) {
+          g->world.rooms[i].outlined = true;
+        }
+      }
+      game_toast(g, "Obtained Police Station B1 Map.");
+      return;
+    }
     if (it->item == ITEM_HIP_POUCH) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
@@ -1285,6 +1348,14 @@ static void do_map_interact(Game *g) {
       game_toast(g, "The shutter is closed. Power is required.");
       return;
     }
+    if (d->mark == DMARK_HAZARD) {
+      game_toast(g, "The hazard gate is blocking the way.");
+      return;
+    }
+    if (d->mark == DMARK_ELEC) {
+      game_toast(g, "The electronic lock has no power.");
+      return;
+    }
     if (d->mark == DMARK_ONEWAY_BAR) {
       if (g->current_room == d->room_b) {
         d->state = DOOR_UNLOCKED;
@@ -1293,6 +1364,24 @@ static void do_map_interact(Game *g) {
         game_toast(g, "Unlocked the door.");
       } else {
         game_toast(g, "Locked from the other side.");
+      }
+      return;
+    }
+    if (d->required_item != ITEM_NONE) {
+      int slot = game_find_item_slot(g, d->required_item);
+      if (slot >= 0 && unlock_door_with_item(g, d, &g->inv[slot])) {
+        return;
+      }
+      if (d->required_item == ITEM_HEART_KEY) {
+        game_toast(g, "Heart Key is required.");
+      } else if (d->required_item == ITEM_DIAMOND_KEY) {
+        game_toast(g, "Diamond Key is required.");
+      } else if (d->required_item == ITEM_SPADE_KEY) {
+        game_toast(g, "Spade Key is required.");
+      } else if (d->id == 2) {
+        game_toast(g, "A key is required.");
+      } else {
+        game_toast(g, "An item is required.");
       }
       return;
     }
@@ -1308,19 +1397,11 @@ static void do_map_interact(Game *g) {
       game_toast(g, "Diamond Key is required.");
       return;
     }
-    if (d->required_item != ITEM_NONE) {
-      int slot = game_find_item_slot(g, d->required_item);
-      if (slot >= 0 && unlock_door_with_item(g, d, &g->inv[slot])) {
-        return;
-      }
-      if (d->id == 2) {
-        game_toast(g, "A key is required.");
-      } else {
-        game_toast(g, "An item is required.");
-      }
-    } else {
-      game_toast(g, "It's locked.");
+    if (d->mark == DMARK_SPADE) {
+      game_toast(g, "Spade Key is required.");
+      return;
     }
+    game_toast(g, "It's locked.");
     return;
   }
   if (g->near_kind == NEAR_WINDOW) {
@@ -1415,6 +1496,201 @@ static void do_map_interact(Game *g) {
       game_toast(g, p->info_msg ? p->info_msg : "");
       return;
     }
+    if (p->kind == PUZ_GODDESS) {
+      static const ItemId meds[3] = {
+        ITEM_LION_MEDALLION, ITEM_UNICORN_MEDALLION, ITEM_MAIDEN_MEDALLION
+      };
+      bool added = false;
+      for (int k = 0; k < 3; k++) {
+        if (g->medallions_placed & (1 << k)) {
+          continue;
+        }
+        int slot = game_find_item_slot(g, meds[k]);
+        if (slot >= 0) {
+          inv_clear_slot(&g->inv[slot]);
+          inv_update_count(g);
+          g->medallions_placed |= (1 << k);
+          added = true;
+        }
+      }
+      if (g->medallions_placed == 7) {
+        p->solved = true;
+        g->puzzles_solved++;
+        g->near_kind = NEAR_NONE;
+        game_toast(g, "The secret passage has opened.");
+      } else if (added) {
+        game_toast(g, "Placed a medallion. The statue still needs more.");
+      } else {
+        game_toast(g, "The Goddess Statue requires three medallions.");
+      }
+      return;
+    }
+    if (p->kind == PUZ_ART_STATUE) {
+      int slot = game_find_item_slot(g, ITEM_LEFT_ARM_BOOK);
+      if (slot < 0) {
+        game_toast(g, "The statue is missing its left arm.");
+        return;
+      }
+      inv_clear_slot(&g->inv[slot]);
+      inv_update_count(g);
+      complete_puzzle(g, pi);
+      return;
+    }
+    if (p->kind == PUZ_STARS_PC) {
+      int slot = game_find_item_slot(g, ITEM_USB_DONGLE);
+      if (slot < 0) {
+        game_toast(g, "A USB Dongle Key is required.");
+        return;
+      }
+      g->inv[slot].used = true;
+      unlock_door(g, 51);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Inserted USB Dongle Key. Armory door unlocked.");
+      return;
+    }
+    if (p->kind == PUZ_C4) {
+      int slot = game_find_item_slot(g, ITEM_DETONATOR);
+      if (slot < 0) {
+        game_toast(g, "A Detonator is required.");
+        return;
+      }
+      inv_clear_slot(&g->inv[slot]);
+      inv_update_count(g);
+      unlock_door(g, 60);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Detonated the C4. Barricade destroyed.");
+      return;
+    }
+    if (p->kind == PUZ_JACK) {
+      int slot = game_find_item_slot(g, ITEM_JACK_HANDLE);
+      if (slot < 0) {
+        game_toast(g, "A Mechanic Jack Handle is required.");
+        return;
+      }
+      inv_clear_slot(&g->inv[slot]);
+      inv_update_count(g);
+      g->bookcase_moved = true;
+      unlock_door(g, 62);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Moved the bookcase. Bridge unlocked.");
+      return;
+    }
+    if (p->kind == PUZ_ELEV_POWER) {
+      g->elevator_powered = true;
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Express Elevator power restored.");
+      return;
+    }
+    if (p->kind == PUZ_FIRE_VALVE) {
+      g->fire_extinguished = true;
+      unlock_door(g, 58);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Water valve opened. Fire extinguished.");
+      return;
+    }
+    if (p->kind == PUZ_CLOCK) {
+      int slot = game_find_item_slot(g, ITEM_LARGE_GEAR);
+      if (slot < 0) {
+        game_toast(g, "A Large Gear is required.");
+        return;
+      }
+      inv_clear_slot(&g->inv[slot]);
+      inv_update_count(g);
+      complete_puzzle(g, pi);
+      return;
+    }
+    if (p->kind == PUZ_POWER_PANEL) {
+      g->power_panel_seen = true;
+      if (g->elec_parts_placed >= 2) {
+        unlock_door(g, 56);
+        p->solved = true;
+        return;
+      }
+      int slot = game_find_item_slot(g, ITEM_POWER_PART);
+      if (slot < 0) {
+        game_toast(g, "Electronic Parts are required.");
+        return;
+      }
+      while (g->elec_parts_placed < 2 && g->inv[slot].count > 0) {
+        g->inv[slot].count--;
+        g->elec_parts_placed++;
+      }
+      if (g->inv[slot].count <= 0) {
+        inv_clear_slot(&g->inv[slot]);
+      }
+      inv_update_count(g);
+      if (g->elec_parts_placed >= 2) {
+        unlock_door(g, 56);
+        p->solved = true;
+        g->puzzles_solved++;
+        g->near_kind = NEAR_NONE;
+        game_toast(g, "Power restored. Electronically-locked door opened.");
+      } else {
+        game_toast(g, "Inserted Electronic Part. The panel needs more power.");
+      }
+      return;
+    }
+    if (p->kind == PUZ_CARD_READER) {
+      int slot = game_find_item_slot(g, ITEM_GARAGE_CARD);
+      if (slot < 0) {
+        game_toast(g, "A Parking Garage Key Card is required.");
+        return;
+      }
+      g->inv[slot].used = true;
+      g->garage_gate_open = true;
+      unlock_door(g, 37);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Parking Garage exit gate opened.");
+      return;
+    }
+  }
+  if (g->near_kind == NEAR_PORTAL) {
+    int pi = g->near_index;
+    if (pi < 0 || pi >= PORTAL_COUNT) {
+      return;
+    }
+    PortalSpot *pt = &g->world.portals[pi];
+    if (pt->lock_flag == 1 && g->medallions_placed != 7) {
+      return;
+    }
+    if (pt->lock_flag == 2 && !g->elevator_powered) {
+      game_toast(g,
+                 "No power. Activate the elevator in Elevator Controls Room.");
+      return;
+    }
+    AreaId from_area = floor_area(pt->floor);
+    AreaId to_area = floor_area(pt->dest_floor);
+    teleport_player(g, pt->dest_floor, pt->dest_x, pt->dest_y);
+    if (from_area != to_area) {
+      g->cam_x = pt->dest_x;
+      g->cam_y = pt->dest_y;
+      g->pan_x = 0.0f;
+      g->pan_y = 0.0f;
+    }
+    int dr = world_room_at(&g->world, pt->dest_floor, pt->dest_x, pt->dest_y);
+    if (dr >= 0) {
+      Room *rr = &g->world.rooms[dr];
+      if (!rr->revealed) {
+        rr->revealed = true;
+        rr->reveal = 0.0f;
+      }
+      g->floor_discovered[rr->floor] = true;
+      g->current_room = dr;
+    }
+    g->near_kind = NEAR_NONE;
+    return;
   }
 }
 
@@ -1701,6 +1977,16 @@ static void update_map(Game *g, const Input *in, float dt) {
     g->turning_in_place = false;
   }
 
+  if (g->player_floor == FLOOR_B1 && g->current_room == 39 &&
+      g->garage_gate_open && g->py <= 156.0f && !g->game_completed) {
+    g->game_completed = true;
+    g->screen = SCR_COMPLETE;
+    g->active_tab = -1;
+    g->ui_fade = 0.0f;
+    clear_transient(g);
+    return;
+  }
+
   if (kd(in, SAPP_KEYCODE_Z)) {
     g->zoom_target *= expf(1.9f * dt);
   }
@@ -1717,12 +2003,18 @@ static void update_map(Game *g, const Input *in, float dt) {
   }
 
   {
-    static const FloorId order[FLOOR_COUNT] = {
+    static const FloorId rpd_order[4] = {
       FLOOR_3F, FLOOR_2F, FLOOR_1F, FLOOR_B1
     };
+    static const FloorId ug_order[3] = {
+      FLOOR_UG_UPPER, FLOOR_UG_MIDDLE, FLOOR_UG_LOWER
+    };
+    AreaId area = floor_area(g->view_floor);
+    const FloorId *order = area == AREA_RPD ? rpd_order : ug_order;
+    int norder = area == AREA_RPD ? 4 : 3;
     FloorId discovered[FLOOR_COUNT];
     int nd = 0;
-    for (int i = 0; i < FLOOR_COUNT; i++) {
+    for (int i = 0; i < norder; i++) {
       if (g->floor_discovered[order[i]]) {
         discovered[nd++] = order[i];
       }
@@ -1735,13 +2027,40 @@ static void update_map(Game *g, const Input *in, float dt) {
           break;
         }
       }
-      if (kp(in, SAPP_KEYCODE_LEFT_BRACKET) ||
-          kp(in, SAPP_KEYCODE_PAGE_UP)) {
+      if (kp(in, SAPP_KEYCODE_PAGE_UP)) {
         g->view_floor = discovered[(idx + nd - 1) % nd];
       }
-      if (kp(in, SAPP_KEYCODE_RIGHT_BRACKET) ||
-          kp(in, SAPP_KEYCODE_PAGE_DOWN)) {
+      if (kp(in, SAPP_KEYCODE_PAGE_DOWN)) {
         g->view_floor = discovered[(idx + 1) % nd];
+      }
+    }
+    bool ug_available = false;
+    for (int i = 0; i < 3; i++) {
+      if (g->floor_discovered[ug_order[i]]) {
+        ug_available = true;
+        break;
+      }
+    }
+    if (ug_available && (kp(in, SAPP_KEYCODE_LEFT_BRACKET) ||
+                         kp(in, SAPP_KEYCODE_RIGHT_BRACKET) ||
+                         kp(in, SAPP_KEYCODE_G))) {
+      AreaId cur = floor_area(g->view_floor);
+      AreaId target = (cur == AREA_RPD) ? AREA_UNDERGROUND : AREA_RPD;
+      bool picked = false;
+      if (floor_area(g->player_floor) == target &&
+          g->floor_discovered[g->player_floor]) {
+        g->view_floor = g->player_floor;
+        picked = true;
+      }
+      if (!picked) {
+        const FloorId *tord = target == AREA_RPD ? rpd_order : ug_order;
+        int tn = target == AREA_RPD ? 4 : 3;
+        for (int i = 0; i < tn; i++) {
+          if (g->floor_discovered[tord[i]]) {
+            g->view_floor = tord[i];
+            break;
+          }
+        }
       }
     }
   }
@@ -1829,6 +2148,31 @@ static void do_combine(Game *g, int src, int dst) {
     game_toast(g, buf);
     return;
   }
+  ItemId craft_res = ITEM_NONE;
+  if ((x == ITEM_STATUE_ARM && y == ITEM_RED_BOOK) ||
+      (x == ITEM_RED_BOOK && y == ITEM_STATUE_ARM)) {
+    craft_res = ITEM_LEFT_ARM_BOOK;
+  } else if ((x == ITEM_RED_JEWEL && y == ITEM_BEJEWELED_BOX) ||
+             (x == ITEM_BEJEWELED_BOX && y == ITEM_RED_JEWEL)) {
+    craft_res = ITEM_STARS_BADGE;
+  } else if ((x == ITEM_ELECTRONIC_GADGET && y == ITEM_BATTERY) ||
+             (x == ITEM_BATTERY && y == ITEM_ELECTRONIC_GADGET)) {
+    craft_res = ITEM_DETONATOR;
+  }
+  if (craft_res != ITEM_NONE) {
+    char buf[160];
+    a->id = craft_res;
+    a->count = 1;
+    a->equipped = false;
+    a->used = false;
+    a->upgraded = false;
+    inv_clear_slot(b);
+    inv_update_count(g);
+    g->items_sel = src;
+    snprintf(buf, sizeof(buf), "Made %s.", item_def(craft_res)->name);
+    game_toast(g, buf);
+    return;
+  }
   if ((x == ITEM_SPEED_LOADER && y == ITEM_SLS60) ||
       (x == ITEM_SLS60 && y == ITEM_SPEED_LOADER)) {
     ItemStack *gun = x == ITEM_SLS60 ? a : b;
@@ -1854,6 +2198,12 @@ static void do_combine(Game *g, int src, int dst) {
   } else if (a->id == ITEM_GM79 && b->id == ITEM_FLAME_ROUNDS) {
     ammo = b;
     gun = a;
+  } else if (a->id == ITEM_SMG_AMMO && b->id == ITEM_MQ11) {
+    ammo = a;
+    gun = b;
+  } else if (a->id == ITEM_MQ11 && b->id == ITEM_SMG_AMMO) {
+    ammo = b;
+    gun = a;
   }
   if (ammo && gun) {
     int cap = item_def(gun->id)->capacity;
@@ -1872,8 +2222,13 @@ static void do_combine(Game *g, int src, int dst) {
     } else {
       g->items_sel = src;
     }
-    game_toast(g, gun->id == ITEM_GM79 ? "Reloaded GM 79."
-                                       : "Reloaded Quickdraw Army.");
+    const char *reload_msg = "Reloaded Quickdraw Army.";
+    if (gun->id == ITEM_GM79) {
+      reload_msg = "Reloaded GM 79.";
+    } else if (gun->id == ITEM_MQ11) {
+      reload_msg = "Reloaded MQ 11.";
+    }
+    game_toast(g, reload_msg);
   }
 }
 
@@ -1887,6 +2242,28 @@ static void execute_item_action(Game *g, int action) {
   char buf[160];
   switch (action) {
     case ACT_USE:
+      if (st->id == ITEM_SCEPTER) {
+        st->id = ITEM_RED_JEWEL;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Extracted Red Jewel.");
+        g->action_open = false;
+        break;
+      }
+      if (st->id == ITEM_STARS_BADGE) {
+        st->id = ITEM_USB_DONGLE;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Revealed USB Dongle Key.");
+        g->action_open = false;
+        break;
+      }
       if (st->id == ITEM_MIXED_HERB || st->id == ITEM_FIRST_AID ||
           st->id == ITEM_GREEN_HERB || st->id == ITEM_MIXED_HERB_GR ||
           st->id == ITEM_MIXED_HERB_GB || st->id == ITEM_MIXED_HERB_GRB) {
@@ -2410,6 +2787,17 @@ static void update_pause(Game *g, const Input *in) {
   }
 }
 
+static void update_complete(Game *g, const Input *in) {
+  if (kp(in, SAPP_KEYCODE_ESCAPE)) {
+    g->request_quit = true;
+    return;
+  }
+  if (kp(in, SAPP_KEYCODE_ENTER) || kp(in, SAPP_KEYCODE_KP_ENTER) ||
+      kp(in, SAPP_KEYCODE_R)) {
+    game_init(g);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Init / main update                                                  */
 /* ------------------------------------------------------------------ */
@@ -2524,6 +2912,9 @@ void game_update(Game *g, const Input *in, float dt) {
   if (dt < 0.0f) dt = 0.0f;
   if (dt > 0.05f) dt = 0.05f;
   g->time += dt;
+  if (g->screen != SCR_PAUSE && g->screen != SCR_COMPLETE) {
+    g->playtime += dt;
+  }
   if (g->toast_t > 0.0f) {
     g->toast_t -= dt;
     if (g->toast_t < 0.0f) g->toast_t = 0.0f;
@@ -2584,6 +2975,9 @@ void game_update(Game *g, const Input *in, float dt) {
       break;
     case SCR_LOAD:
       update_load(g, in);
+      break;
+    case SCR_COMPLETE:
+      update_complete(g, in);
       break;
     default:
       break;

@@ -35,7 +35,8 @@ typedef enum Screen {
   SCR_PAUSE,
   SCR_DIAL,
   SCR_SAFE,
-  SCR_LOAD
+  SCR_LOAD,
+  SCR_COMPLETE
 } Screen;
 
 typedef enum UseCtx {
@@ -51,7 +52,8 @@ typedef enum NearKind {
   NEAR_FACILITY,
   NEAR_DOOR,
   NEAR_WINDOW,
-  NEAR_PUZZLE
+  NEAR_PUZZLE,
+  NEAR_PORTAL
 } NearKind;
 
 typedef enum ItemAction {
@@ -169,6 +171,17 @@ typedef struct Game {
   int near_index;
   float near_wx, near_wy;
   char near_action[96];
+
+  /* Progression + playtime */
+  float playtime;
+  int medallions_placed;
+  int elec_parts_placed;
+  bool power_panel_seen;
+  bool elevator_powered;
+  bool fire_extinguished;
+  bool bookcase_moved;
+  bool garage_gate_open;
+  bool game_completed;
 } Game;
 
 void game_init(Game *g);
@@ -183,5 +196,6 @@ int game_find_item_slot(const Game *g, ItemId id);
 bool game_combine_valid(const Game *g, int src, int dst);
 int game_inv_target_slot(const Game *g, ItemId id, int count);
 int game_save_count(const Game *g);
+const char *game_objective_text(const Game *g);
 
 #endif

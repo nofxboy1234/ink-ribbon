@@ -4,21 +4,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ROOM_COUNT 37
-#define DOOR_COUNT 32
-#define WORLD_ITEM_COUNT 52
-#define FACILITY_COUNT 5
-#define WORLD_FILE_COUNT 9
-#define STAIR_COUNT 14
-#define EXTRA_WALL_COUNT 28
+#define ROOM_COUNT 70
+#define DOOR_COUNT 69
+#define WORLD_ITEM_COUNT 102
+#define FACILITY_COUNT 11
+#define WORLD_FILE_COUNT 14
+#define STAIR_COUNT 22
+#define STAIR_LINK_COUNT 24
+#define PORTAL_COUNT 16
+#define EXTRA_WALL_COUNT 42
 #define WINDOW_COUNT 7
-#define PUZZLE_COUNT 14
+#define PUZZLE_COUNT 26
 
 #define MAX_ROOM_RECTS 10
 #define MAX_ROOM_WALLS 64
 #define MAX_ROOM_ARCS 4
-#define MAX_FLOOR_WALLS 1024
-#define MAX_WORLD_FILES 12
+#define MAX_FLOOR_WALLS 2048
+#define MAX_WORLD_FILES 20
 
 static inline float ir_clampf(float v, float a, float b) {
   return v < a ? a : (v > b ? b : v);
@@ -36,13 +38,26 @@ static inline float ir_smoothstep(float e0, float e1, float x) {
   return t * t * (3.0f - 2.0f * t);
 }
 
+typedef enum AreaId {
+  AREA_RPD = 0,
+  AREA_UNDERGROUND = 1,
+  AREA_COUNT = 2
+} AreaId;
+
 typedef enum FloorId {
   FLOOR_B1 = 0,
   FLOOR_1F = 1,
   FLOOR_2F = 2,
   FLOOR_3F = 3,
-  FLOOR_COUNT = 4
+  FLOOR_UG_LOWER = 4,
+  FLOOR_UG_MIDDLE = 5,
+  FLOOR_UG_UPPER = 6,
+  FLOOR_COUNT = 7
 } FloorId;
+
+static inline AreaId floor_area(FloorId f) {
+  return (f >= FLOOR_UG_LOWER) ? AREA_UNDERGROUND : AREA_RPD;
+}
 
 typedef enum DoorState {
   DOOR_UNKNOWN = 0, /* white */
@@ -58,7 +73,9 @@ typedef enum DoorMark {
   DMARK_DIAMOND,
   DMARK_VAULT,
   DMARK_SHUTTER,
-  DMARK_ONEWAY_BAR
+  DMARK_ONEWAY_BAR,
+  DMARK_HAZARD,
+  DMARK_ELEC
 } DoorMark;
 
 typedef enum ItemId {
@@ -97,6 +114,25 @@ typedef enum ItemId {
   ITEM_ELECTRONIC_GADGET,
   ITEM_MAP_1F,
   ITEM_HIGH_CAP_MAG,
+  ITEM_RED_BOOK,
+  ITEM_LEFT_ARM_BOOK,
+  ITEM_SCEPTER,
+  ITEM_RED_JEWEL,
+  ITEM_STARS_BADGE,
+  ITEM_USB_DONGLE,
+  ITEM_MQ11,
+  ITEM_BATTERY,
+  ITEM_DETONATOR,
+  ITEM_LION_MEDALLION,
+  ITEM_UNICORN_MEDALLION,
+  ITEM_MAIDEN_MEDALLION,
+  ITEM_MAP_B1,
+  ITEM_DIAMOND_KEY,
+  ITEM_HEART_KEY,
+  ITEM_JACK_HANDLE,
+  ITEM_LARGE_GEAR,
+  ITEM_POWER_PART,
+  ITEM_GARAGE_CARD,
   ITEM_COUNT
 } ItemId;
 
@@ -120,7 +156,17 @@ typedef enum PuzzleKind {
   PUZ_SAFE,
   PUZ_KEYCARD,
   PUZ_INFO,
-  PUZ_FUSEBOX
+  PUZ_FUSEBOX,
+  PUZ_GODDESS,
+  PUZ_ART_STATUE,
+  PUZ_STARS_PC,
+  PUZ_C4,
+  PUZ_JACK,
+  PUZ_ELEV_POWER,
+  PUZ_FIRE_VALVE,
+  PUZ_CLOCK,
+  PUZ_POWER_PANEL,
+  PUZ_CARD_READER
 } PuzzleKind;
 
 typedef struct Rect {
@@ -221,6 +267,35 @@ typedef struct StairGraphic {
   bool vertical_run; /* false: horizontal corridor, true: north-south flight */
 } StairGraphic;
 
+typedef struct StairLink {
+  FloorId from_floor;
+  int from_room; /* -1 = any */
+  float x0, y0, x1, y1;
+  int axis; /* 0 = X, 1 = Y */
+  int dir;  /* +1 = new > prev, -1 = new < prev */
+  FloorId to_floor;
+  bool keep_pos;
+  float dest_x, dest_y;
+} StairLink;
+
+typedef enum PortalKind {
+  PORTAL_LADDER = 0,
+  PORTAL_ELEVATOR,
+  PORTAL_PASSAGE
+} PortalKind;
+
+typedef struct PortalSpot {
+  int id;
+  PortalKind kind;
+  FloorId floor;
+  int room_id;
+  float x, y;
+  FloorId dest_floor;
+  float dest_x, dest_y;
+  const char *label;
+  int lock_flag; /* 0 = always open, 1 = requires goddess_open, 2 = requires elevator_powered */
+} PortalSpot;
+
 typedef struct ExtraWall {
   FloorId floor;
   int room_id; /* visibility + reveal alpha */
@@ -281,6 +356,8 @@ typedef struct World {
   Facility facilities[FACILITY_COUNT];
   WorldFile world_files[WORLD_FILE_COUNT];
   StairGraphic stairs[STAIR_COUNT];
+  StairLink stair_links[STAIR_LINK_COUNT];
+  PortalSpot portals[PORTAL_COUNT];
   ExtraWall extra_walls[EXTRA_WALL_COUNT];
   WindowSpot windows[WINDOW_COUNT];
   PuzzleSpot puzzles[PUZZLE_COUNT];

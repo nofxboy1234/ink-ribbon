@@ -809,19 +809,115 @@ static void draw_fps(float lw, float fps) {
 /* Navigation bar                                                      */
 /* ------------------------------------------------------------------ */
 
+static int build_objective_sublines(const Game *g, char lines[3][64],
+                                    bool done[3]) {
+  int n = 0;
+  const char *obj = game_objective_text(g);
+  if (strcmp(obj, "Activate the Goddess Statue") == 0 &&
+      g->medallions_placed != 7) {
+    static const ItemId ids[3] = {
+      ITEM_LION_MEDALLION, ITEM_UNICORN_MEDALLION, ITEM_MAIDEN_MEDALLION
+    };
+    static const char *names[3] = {
+      "Lion Medallion", "Unicorn Medallion", "Maiden Medallion"
+    };
+    for (int k = 0; k < 3; k++) {
+      snprintf(lines[n], 64, "%s", names[k]);
+      done[n] = (g->medallions_placed & (1 << k)) != 0 ||
+                game_find_item_slot(g, ids[k]) >= 0;
+      n++;
+    }
+  } else if (strcmp(obj, "Find the Power Panel Parts") == 0) {
+    int carried = 0;
+    int slot = game_find_item_slot(g, ITEM_POWER_PART);
+    if (slot >= 0) {
+      carried = g->inv[slot].count;
+    }
+    int total = g->elec_parts_placed + carried;
+    for (int k = 0; k < 2; k++) {
+      snprintf(lines[n], 64, "Electronic Part %d / 2", k + 1);
+      done[n] = total > k;
+      n++;
+    }
+  }
+  return n;
+}
+
+static void draw_objective_check(float x, float y, bool done, float alpha) {
+  IrColor border = done ? ir_hex(0xd8d8d4, 0.85f * alpha)
+                        : ir_hex(0x6e7072, 0.85f * alpha);
+  r_rect_outline(x, y, 12.0f, 12.0f, 1.3f, border);
+  if (done) {
+    r_rect(x + 2.5f, y + 2.5f, 7.0f, 7.0f, ir_hex(0xf4f4f0, 0.72f * alpha));
+    r_line(x + 3.0f, y + 6.5f, x + 5.6f, y + 9.5f, 1.8f,
+           ir_hex(0x0b0b0d, 0.95f * alpha));
+    r_line(x + 5.6f, y + 9.5f, x + 10.0f, y + 3.2f, 1.8f,
+           ir_hex(0x0b0b0d, 0.95f * alpha));
+  }
+}
+
 static void draw_navbar(const Game *g, float lw, int title_mode) {
   /* RE2R hierarchy: area title sits left-aligned just above the main rule;
    * the objective sits below it with its own subtle fading underline. */
-  if (title_mode != 0) {
+  if (title_mode == 1) {
+    bool any_ug = false;
+    for (int f = FLOOR_UG_LOWER; f <= FLOOR_UG_UPPER; f++) {
+      if (g->floor_discovered[f]) {
+        any_ug = true;
+        break;
+      }
+    }
+    bool rpd_active = floor_area(g->view_floor) == AREA_RPD;
+    IrColor on_col = HX(0xf4f4f0);
+    IrColor off_col = HX(0x707476);
+    if (!any_ug) {
+      r_text(F_REG_24, 66.0f, 176.0f, on_col, "Police Station");
+    } else {
+      float x = 66.0f;
+      float kw = keycap_w(F_SEMI_13, "[", 22.0f);
+      draw_keycap(32.0f, 190.0f, "[", F_SEMI_13, 22.0f, 0.62f);
+      (void)kw;
+      float w1 = r_text_width(F_REG_24, "Police Station");
+      r_text(F_REG_24, x, 176.0f, rpd_active ? on_col : off_col,
+             "Police Station");
+      if (rpd_active) {
+        r_rect(x, 207.0f, w1, 2.0f, ir_hex(0xf4f4f0, 0.82f));
+      }
+      x += w1 + 30.0f;
+      float w2 = r_text_width(F_REG_24, "Underground Facility");
+      r_text(F_REG_24, x, 176.0f, rpd_active ? off_col : on_col,
+             "Underground Facility");
+      if (!rpd_active) {
+        r_rect(x, 207.0f, w2, 2.0f, ir_hex(0xf4f4f0, 0.82f));
+      }
+      x += w2 + 14.0f;
+      draw_keycap(x, 190.0f, "]", F_SEMI_13, 22.0f, 0.62f);
+    }
+  } else if (title_mode != 0) {
     const char *title = "Police Station";
     if (title_mode == 2) title = "Item Box";
     if (title_mode == 3) title = "Use Item";
     r_text(F_REG_24, 66.0f, 176.0f, HX(0xe8e8e6), title);
   }
   draw_fade_rule(214.0f, 26.0f, lw - 26.0f, 1.0f);
-  r_text(F_REG_24, 66.0f, 226.0f, HX(0xe8e8e6),
-         "> Investigate the police station");
-  r_rect_grad_h(26.0f, 258.0f, 394.0f, 1.2f,
+  char obj_line[128];
+  snprintf(obj_line, sizeof(obj_line), "> %s", game_objective_text(g));
+  r_text(F_REG_24, 66.0f, 226.0f, HX(0xe8e8e6), obj_line);
+  char sub_lines[3][64];
+  bool sub_done[3] = { false, false, false };
+  int nsub = 0;
+  if (title_mode == 1) {
+    nsub = build_objective_sublines(g, sub_lines, sub_done);
+  }
+  for (int i = 0; i < nsub; i++) {
+    float sy = 262.0f + (float)i * 26.0f;
+    draw_objective_check(74.0f, sy + 4.0f, sub_done[i], 0.96f);
+    r_text(F_REG_18, 95.0f, sy, sub_done[i] ? HX(0xe8e8e6)
+                                             : HXA(0x9a9c9c, 0.9f),
+           sub_lines[i]);
+  }
+  float rule_y = 258.0f + (float)nsub * 26.0f;
+  r_rect_grad_h(26.0f, rule_y, 394.0f, 1.2f,
                 ir_rgb(1.0f, 1.0f, 1.0f, 0.20f),
                 ir_rgb(1.0f, 1.0f, 1.0f, 0.0f));
 
@@ -1297,6 +1393,41 @@ static void draw_extra_wall_bevels(const Game *g, const MapView *m) {
   for (int i = 0; i < EXTRA_WALL_COUNT; i++) {
     const ExtraWall *ew = &w->extra_walls[i];
     if (ew->floor != vf) continue;
+    bool hidden = false;
+    const WallSeg *ws = &ew->seg;
+    bool vertical = fabsf(ws->x0 - ws->x1) < 0.001f;
+    bool horiz = fabsf(ws->y0 - ws->y1) < 0.001f;
+    float a0 = vertical ? ir_minf(ws->y0, ws->y1)
+                        : ir_minf(ws->x0, ws->x1);
+    float a1 = vertical ? ir_maxf(ws->y0, ws->y1)
+                        : ir_maxf(ws->x0, ws->x1);
+    for (int di = 0; di < DOOR_COUNT; di++) {
+      const Door *d = &w->doors[di];
+      if (d->floor != ew->floor || d->mark != DMARK_HAZARD ||
+          d->state != DOOR_UNLOCKED || !d->has_gap) {
+        continue;
+      }
+      for (int gi = 0; gi < d->ngaps; gi++) {
+        Gap gp = d->gaps[gi];
+        bool match = false;
+        if (horiz && gp.horiz && fabsf(ws->y0 - gp.pos) < 0.01f &&
+            a0 < gp.a1 - 0.01f && a1 > gp.a0 + 0.01f) {
+          match = true;
+        } else if (vertical && !gp.horiz &&
+                   fabsf(ws->x0 - gp.pos) < 0.01f &&
+                   a0 < gp.a1 - 0.01f && a1 > gp.a0 + 0.01f) {
+          match = true;
+        }
+        if (match) {
+          hidden = true;
+          break;
+        }
+      }
+      if (hidden) {
+        break;
+      }
+    }
+    if (hidden) continue;
     const Room *r = &w->rooms[ew->room_id];
     if (!r->revealed || r->reveal <= 0.001f) continue;
     IrColor center, edge;
@@ -1305,9 +1436,6 @@ static void draw_extra_wall_bevels(const Game *g, const MapView *m) {
     float D = room_bevel_depth(r, m);
     IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.92f * edge.a);
     IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
-    const WallSeg *ws = &ew->seg;
-    bool vertical = fabsf(ws->x0 - ws->x1) < 0.001f;
-    bool horiz = fabsf(ws->y0 - ws->y1) < 0.001f;
     if (vertical) {
       float sx = mv_sx(m, ws->x0);
       float sy0 = mv_sy(m, ir_minf(ws->y0, ws->y1));
@@ -1421,7 +1549,8 @@ static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
       bool split = false;
       for (int di = 0; di < DOOR_COUNT; di++) {
         const Door *d = &g->world.doors[di];
-        if (d->floor != r->floor || d->mark != DMARK_SHUTTER ||
+        if (d->floor != r->floor ||
+            (d->mark != DMARK_SHUTTER && d->mark != DMARK_HAZARD) ||
             d->state != DOOR_UNLOCKED || !d->has_gap) {
           continue;
         }
@@ -1485,9 +1614,57 @@ static void draw_extra_walls(const Game *g, const World *w, const MapView *m) {
     float wth = ir_clampf(0.68f * m->z, 1.3f, 2.6f);
     IrColor main = ir_hex(0x555654, alpha);
     IrColor drop = ir_hex(0x0b0d0e, 0.55f * alpha);
-    draw_wall_line(mv_sx(m, ew->seg.x0), mv_sy(m, ew->seg.y0),
-                   mv_sx(m, ew->seg.x1), mv_sy(m, ew->seg.y1), wth, main, drop,
-                   true);
+    float ax = ir_minf(ew->seg.x0, ew->seg.x1);
+    float bx = ir_maxf(ew->seg.x0, ew->seg.x1);
+    float ay = ir_minf(ew->seg.y0, ew->seg.y1);
+    float by = ir_maxf(ew->seg.y0, ew->seg.y1);
+    bool vert = fabsf(bx - ax) < 0.001f;
+    bool split = false;
+    for (int di = 0; di < DOOR_COUNT; di++) {
+      const Door *d = &g->world.doors[di];
+      if (d->floor != ew->floor ||
+          (d->mark != DMARK_SHUTTER && d->mark != DMARK_HAZARD) ||
+          d->state != DOOR_UNLOCKED || !d->has_gap) {
+        continue;
+      }
+      Gap gp = d->gaps[0];
+      if (vert && !gp.horiz && fabsf(ax - gp.pos) < 0.01f) {
+        if (gp.a1 <= ay || gp.a0 >= by) {
+          continue;
+        }
+        if (gp.a0 > ay) {
+          draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
+                         mv_sy(m, ir_minf(by, gp.a0)), wth, main, drop, true);
+        }
+        if (gp.a1 < by) {
+          draw_wall_line(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
+                         mv_sx(m, ax), mv_sy(m, by), wth, main, drop, true);
+        }
+        split = true;
+        break;
+      }
+      if (!vert && gp.horiz && fabsf(ay - gp.pos) < 0.01f) {
+        if (gp.a1 <= ax || gp.a0 >= bx) {
+          continue;
+        }
+        if (gp.a0 > ax) {
+          draw_wall_line(mv_sx(m, ax), mv_sy(m, ay),
+                         mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
+                         wth, main, drop, true);
+        }
+        if (gp.a1 < bx) {
+          draw_wall_line(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
+                         mv_sx(m, bx), mv_sy(m, ay), wth, main, drop, true);
+        }
+        split = true;
+        break;
+      }
+    }
+    if (!split) {
+      draw_wall_line(mv_sx(m, ew->seg.x0), mv_sy(m, ew->seg.y0),
+                     mv_sx(m, ew->seg.x1), mv_sy(m, ew->seg.y1), wth, main,
+                     drop, true);
+    }
   }
 }
 
@@ -1636,12 +1813,14 @@ static void draw_suit_heart(float cx, float cy, float s, IrColor col);
 static void draw_suit_club(float cx, float cy, float s, IrColor col);
 static void draw_suit_diamond(float cx, float cy, float s, IrColor col);
 static float room_door_alpha(const Room *r);
+static void draw_hazard_strip(float x0, float x1, float y, float th, float a);
 
 static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   if (d->floor != g->view_floor) {
     return;
   }
-  if (d->mark == DMARK_SHUTTER && d->state == DOOR_UNLOCKED) {
+  if ((d->mark == DMARK_SHUTTER || d->mark == DMARK_HAZARD) &&
+      d->state == DOOR_UNLOCKED) {
     return;
   }
   float ra = room_door_alpha(&g->world.rooms[d->room_a]);
@@ -1658,6 +1837,10 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   bool gate = (d->id == 0 || d->id == 1);
   float th = gate ? ir_clampf(3.0f * m->z, 5.0f, 26.0f)
                   : ir_clampf(3.6f * m->z, 5.0f, 26.0f);
+  if (d->mark == DMARK_HAZARD) {
+    draw_hazard_strip(cx - len * 0.5f, cx + len * 0.5f, cy, th, a);
+    return;
+  }
   float w = d->horizontal ? len : th;
   float h = d->horizontal ? th : len;
   float x = cx - w * 0.5f, y = cy - h * 0.5f;
@@ -1665,7 +1848,10 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   r_rect(x - 1.2f, y - 1.2f, w + 2.4f, h + 2.4f,
          ir_hex(0x0a0b0d, 0.95f * a));
   float edge = fmaxf(1.2f, th * 0.13f);
-  if (d->state == DOOR_UNKNOWN) {
+  if (d->mark == DMARK_ELEC && d->state != DOOR_UNLOCKED) {
+    r_rect(x, y, w, h, ir_hex(0x8c1b1f, a));
+    r_rect(x, y, w, edge, ir_hex(0xb2292e, 0.95f * a));
+  } else if (d->state == DOOR_UNKNOWN) {
     r_rect(x, y, w, h, ir_hex(0xc8c8c8, a));
   } else if (d->state == DOOR_LOCKED) {
     r_rect(x, y, w, h, ir_hex(0x8c1b1f, a));
@@ -1689,6 +1875,20 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
     }
     r_rect_outline(x - 1.2f, y - 1.2f, w + 2.4f, h + 2.4f, 2.2f,
                    ir_hex(0x24282a, 0.95f * a));
+  }
+  if (d->mark == DMARK_ELEC) {
+    bool unlocked = d->state == DOOR_UNLOCKED;
+    float frame = ir_clampf(0.9f * m->z, 1.3f, 2.8f);
+    r_rect_outline(x - 1.2f, y - 1.2f, w + 2.4f, h + 2.4f, frame,
+                   ir_hex(unlocked ? 0x1d3f8a : 0x3a1214, 0.95f * a));
+    float inset = frame * 1.4f;
+    r_rect_outline(x + inset, y + inset, w - 2.0f * inset, h - 2.0f * inset,
+                   ir_clampf(frame * 0.55f, 0.8f, 1.6f),
+                   ir_hex(unlocked ? 0x8fb8ef : 0x7a3638, 0.72f * a));
+    float dot_r = ir_clampf(1.35f * m->z, 2.2f, 5.2f);
+    r_circle(cx, cy, dot_r + 1.2f, ir_hex(0x0a0b0d, 0.75f * a));
+    r_circle(cx, cy, dot_r,
+             ir_hex(unlocked ? 0x9fd0ff : 0xff4a3a, 0.98f * a));
   }
 
   float s = ir_clampf(10.5f * sqrtf(m->z / 3.6f), 8.0f, 14.5f);
@@ -1834,6 +2034,66 @@ static void draw_window_icon(const WindowSpot *win, const MapView *m,
                      ir_clampf(frame * 0.25f, 0.8f, 1.2f),
                      ir_hex(0xa8acab, 0.65f * a));
     }
+  }
+}
+
+static void draw_portal_icon(const PortalSpot *pt, const Game *g,
+                             const MapView *m, float a) {
+  if (a <= 0.01f) {
+    return;
+  }
+  if (pt->lock_flag == 1 && g->medallions_placed != 7) {
+    return;
+  }
+  float cx = mv_sx(m, pt->x);
+  float cy = mv_sy(m, pt->y);
+  float s = ir_clampf(4.4f * m->z, 13.0f, 30.0f);
+  IrColor dark = ir_hex(0x07080a, 0.92f * a);
+  IrColor white = ir_hex(0xf4f4f0, 0.96f * a);
+  if (pt->kind == PORTAL_LADDER) {
+    float half_w = s * 0.42f;
+    float top = cy - s * 0.72f;
+    float bot = cy + s * 0.72f;
+    float th = ir_clampf(0.58f * m->z, 1.4f, 3.2f);
+    for (int side = -1; side <= 1; side += 2) {
+      float rx = cx + (float)side * half_w;
+      r_line(rx, top, rx, bot, th + 2.4f, dark);
+      r_line(rx, top, rx, bot, th, white);
+    }
+    for (int k = 0; k < 4; k++) {
+      float t = (float)(k + 1) / 5.0f;
+      float ry = top + (bot - top) * t;
+      r_line(cx - half_w, ry, cx + half_w, ry, th + 2.2f, dark);
+      r_line(cx - half_w, ry, cx + half_w, ry, th, white);
+    }
+  } else if (pt->kind == PORTAL_ELEVATOR) {
+    float sz = s * 1.18f;
+    float x = cx - sz * 0.5f;
+    float y = cy - sz * 0.5f;
+    float frame = ir_clampf(0.62f * m->z, 1.5f, 3.0f);
+    r_rect(x - 1.6f, y - 1.6f, sz + 3.2f, sz + 3.2f,
+           ir_hex(0x07080a, 0.90f * a));
+    r_rect(x, y, sz, sz, ir_hex(0x15181a, 0.94f * a));
+    r_rect_outline(x, y, sz, sz, frame, ir_hex(0x6c7072, 0.98f * a));
+    float inset = sz * 0.17f;
+    float cth = ir_clampf(0.50f * m->z, 1.2f, 2.6f);
+    IrColor cross = ir_hex(0x9ea2a4, 0.90f * a);
+    r_line(x + inset, y + inset, x + sz - inset, y + sz - inset, cth,
+           cross);
+    r_line(x + sz - inset, y + inset, x + inset, y + sz - inset, cth,
+           cross);
+  } else {
+    float r = s * 0.74f;
+    r_circle(cx, cy, r, ir_hex(0x060608, 0.92f * a));
+    r_ring(cx, cy, r, ir_clampf(0.55f * m->z, 1.4f, 2.8f), white);
+    float cth = ir_clampf(0.55f * m->z, 1.4f, 2.8f);
+    for (int k = 0; k < 3; k++) {
+      float yy = cy - r * 0.34f + (float)k * r * 0.30f;
+      float half = r * (0.48f - (float)k * 0.10f);
+      r_line(cx - half, yy, cx + half, yy, cth, white);
+    }
+    r_line(cx - r * 0.28f, cy + r * 0.46f, cx, cy + r * 0.66f, cth, white);
+    r_line(cx + r * 0.28f, cy + r * 0.46f, cx, cy + r * 0.66f, cth, white);
   }
 }
 
@@ -1998,6 +2258,9 @@ static const char *floor_name_ui(FloorId f) {
     case FLOOR_1F: return "1F";
     case FLOOR_2F: return "2F";
     case FLOOR_3F: return "3F";
+    case FLOOR_UG_LOWER: return "Lower";
+    case FLOOR_UG_MIDDLE: return "Middle";
+    case FLOOR_UG_UPPER: return "Upper";
     default: return "?";
   }
 }
@@ -2103,6 +2366,9 @@ static void draw_callout(const Game *g, const MapView *m) {
     if (fd) {
       name = fd->title;
     }
+  } else if (g->near_kind == NEAR_PORTAL && g->near_index >= 0 &&
+             g->near_index < PORTAL_COUNT) {
+    name = g->world.portals[g->near_index].label;
   }
   if (name) {
     const float bh = 26.0f;
@@ -2140,11 +2406,17 @@ static void draw_map_hud(const Game *g, const MapView *m) {
   draw_navbar(g, lw, 1);
 
   /* Floor selector (shown once multiple floors are discovered) */
-  static const FloorId floor_order[FLOOR_COUNT] = {
+  static const FloorId rpd_order[4] = {
     FLOOR_3F, FLOOR_2F, FLOOR_1F, FLOOR_B1
   };
+  static const FloorId ug_order[3] = {
+    FLOOR_UG_UPPER, FLOOR_UG_MIDDLE, FLOOR_UG_LOWER
+  };
+  AreaId view_area = floor_area(g->view_floor);
+  const FloorId *floor_order = view_area == AREA_RPD ? rpd_order : ug_order;
+  int norder = view_area == AREA_RPD ? 4 : 3;
   int nfloors = 0;
-  for (int i = 0; i < FLOOR_COUNT; i++) {
+  for (int i = 0; i < norder; i++) {
     if (g->floor_discovered[floor_order[i]]) {
       nfloors++;
     }
@@ -2154,7 +2426,7 @@ static void draw_map_hud(const Game *g, const MapView *m) {
     float bx = lw - 108.0f;
     float ystart = 506.0f - (float)(nfloors - 2) * 48.0f;
     int idx = 0;
-    for (int i = 0; i < FLOOR_COUNT; i++) {
+    for (int i = 0; i < norder; i++) {
       FloorId fl = floor_order[i];
       if (!g->floor_discovered[fl]) {
         continue;
@@ -2253,6 +2525,8 @@ static const char *door_hover_label(const Door *d) {
   if (d->mark == DMARK_HEART) return "Heart Door";
   if (d->mark == DMARK_CLUB) return "Club Door";
   if (d->mark == DMARK_DIAMOND) return "Diamond Door";
+  if (d->mark == DMARK_HAZARD) return "Hazard Gate";
+  if (d->mark == DMARK_ELEC) return "Electronic Door";
   if (d->state == DOOR_UNKNOWN) return "Door";
   if (d->state == DOOR_UNLOCKED) return "Unlocked Door";
   if (d->required_item == ITEM_CUTTING_TOOL) return "Chained Door";
@@ -2312,6 +2586,10 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   for (int i = 0; i < DOOR_COUNT; i++) {
     const Door *d = &w->doors[i];
     if (d->floor != vf) continue;
+    if ((d->mark == DMARK_SHUTTER || d->mark == DMARK_HAZARD) &&
+        d->state == DOOR_UNLOCKED) {
+      continue;
+    }
     float ra = room_door_alpha(&w->rooms[d->room_a]);
     float rb = 0.0f;
     if (d->room_b >= 0) {
@@ -2351,6 +2629,20 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     if (d2 < best_d2) {
       best_d2 = d2;
       label = p->label ? p->label : "Puzzle";
+    }
+  }
+  for (int i = 0; i < PORTAL_COUNT; i++) {
+    const PortalSpot *pt = &w->portals[i];
+    if (pt->floor != vf) continue;
+    if (pt->lock_flag == 1 && g->medallions_placed != 7) continue;
+    const Room *r = &w->rooms[pt->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float dx = g->cursor_x - mv_sx(m, pt->x);
+    float dy = g->cursor_y - mv_sy(m, pt->y);
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      label = pt->label ? pt->label : "Portal";
     }
   }
   if (!label) {
@@ -2440,16 +2732,6 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_window_icon(win, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
-  if (vf == FLOOR_2F) {
-    const Room *r29 = &w->rooms[29];
-    if (r29->revealed && r29->reveal > 0.45f) {
-      float ha = ir_smoothstep(0.45f, 1.0f, r29->reveal);
-      draw_hazard_strip(mv_sx(&m, 532.0f), mv_sx(&m, 554.0f),
-                        mv_sy(&m, 114.0f),
-                        ir_clampf(2.2f * m.z, 5.0f, 12.0f), ha);
-    }
-  }
-
   /* Items */
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
     const WorldItem *it = &w->items[i];
@@ -2483,6 +2765,16 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     const Room *r = &w->rooms[p->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_puzzle_icon(p, g, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
+  }
+
+  /* Portal icons (ladders / elevators / secret passage) */
+  for (int i = 0; i < PORTAL_COUNT; i++) {
+    const PortalSpot *pt = &w->portals[i];
+    if (pt->floor != vf) continue;
+    if (pt->lock_flag == 1 && g->medallions_placed != 7) continue;
+    const Room *r = &w->rooms[pt->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    draw_portal_icon(pt, g, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
 
   /* Room labels (drawn over fills and icons for legibility) */
@@ -3359,6 +3651,104 @@ static void draw_pause_screen(const Game *g, float lw, float lh) {
   draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
 }
 
+static int total_save_count(const Game *g) {
+  int n = 0;
+  for (int i = 0; i < SAVE_SLOTS; i++) {
+    if (g->saves[i].occupied) {
+      n += g->saves[i].saves_count;
+    }
+  }
+  return n;
+}
+
+static void draw_complete_screen(const Game *g, float lw, float lh) {
+  float fade = ir_smoothstep(0.0f, 1.0f, g->ui_fade);
+  if (fade <= 0.001f) {
+    return;
+  }
+  r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.008f, 0.009f, 0.012f, 0.90f * fade));
+  r_rect_grad_v(0.0f, 0.0f, lw, 240.0f, ir_hex(0x040405, 0.88f * fade),
+                ir_hex(0x040405, 0.0f));
+  r_rect_grad_v(0.0f, lh - 240.0f, lw, 240.0f, ir_hex(0x040405, 0.0f),
+                ir_hex(0x040405, 0.88f * fade));
+
+  float mw = 980.0f, mh = 720.0f;
+  float mx = lw * 0.5f - mw * 0.5f;
+  float my = lh * 0.5f - mh * 0.5f - 12.0f;
+  r_round_rect(mx - 8.0f, my - 8.0f, mw + 16.0f, mh + 16.0f, 6.0f,
+               ir_rgb(0.0f, 0.0f, 0.0f, 0.45f * fade));
+  r_round_rect_grad(mx, my, mw, mh, 4.0f, ir_hex(0x17191c, 0.97f * fade),
+                    ir_hex(0x0a0b0d, 0.97f * fade));
+  r_round_rect_outline(mx, my, mw, mh, 4.0f, 1.6f,
+                       ir_hex(0x585c5f, 0.92f * fade));
+  float cx = lw * 0.5f;
+  r_text_align(F_SEMI_40, cx, my + 42.0f, ir_hex(0xf4f4f0, fade),
+               IR_ALIGN_CENTER, "ESCAPE COMPLETE");
+  r_text_align(F_REG_18, cx, my + 100.0f, ir_hex(0xaeb0b0, fade),
+               IR_ALIGN_CENTER, "Claire [2nd]  -  HARDCORE");
+  r_rect_grad_h(mx + 120.0f, my + 146.0f, (mw - 240.0f) * 0.5f, 1.1f,
+                ir_hex(0xffffff, 0.0f * fade), ir_hex(0xffffff, 0.26f * fade));
+  r_rect_grad_h(cx, my + 146.0f, (mw - 240.0f) * 0.5f, 1.1f,
+                ir_hex(0xffffff, 0.26f * fade), ir_hex(0xffffff, 0.0f * fade));
+
+  r_text_align(F_REG_18, cx, my + 176.0f, ir_hex(0x9a9c9c, fade),
+               IR_ALIGN_CENTER, "CLEAR TIME");
+  int total = (int)g->playtime;
+  int hrs = total / 3600;
+  int mins = (total % 3600) / 60;
+  float secs = fmodf(g->playtime, 60.0f);
+  char time_buf[32];
+  snprintf(time_buf, sizeof(time_buf), "%02d:%02d:%04.1f", hrs, mins, secs);
+  r_text_align(F_SEMI_56, cx + 1.5f, my + 216.5f,
+               ir_hex(0x000000, 0.35f * fade), IR_ALIGN_CENTER, time_buf);
+  r_text_align(F_SEMI_56, cx, my + 215.0f, ir_hex(0xf4f4f0, fade),
+               IR_ALIGN_CENTER, time_buf);
+
+  int items = 0;
+  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+    if (g->world.items[i].collected) {
+      items++;
+    }
+  }
+  int files = 0;
+  for (int i = 0; i < MAX_WORLD_FILES; i++) {
+    if (g->file_acquired[i]) {
+      files++;
+    }
+  }
+  const char *labels[4] = {
+    "Saves", "Puzzles Solved", "Items Collected", "Files Found"
+  };
+  int values[4] = {
+    total_save_count(g), g->puzzles_solved, items, files
+  };
+  float tx = mx + 170.0f;
+  float tw = mw - 340.0f;
+  float ty = my + 332.0f;
+  float rh = 56.0f;
+  r_rect_grad_h(tx, ty, tw, 1.2f, ir_hex(0xffffff, 0.0f),
+                ir_hex(0xffffff, 0.24f * fade));
+  for (int i = 0; i < 4; i++) {
+    float ry = ty + 8.0f + (float)i * rh;
+    if ((i & 1) == 1) {
+      r_rect(tx, ry, tw, rh, ir_hex(0xffffff, 0.022f * fade));
+    }
+    r_text(F_REG_20, tx + 16.0f, ry + 16.0f, ir_hex(0xc4c6c6, fade),
+           labels[i]);
+    char val[32];
+    snprintf(val, sizeof(val), "%d", values[i]);
+    r_text_align(F_SEMI_24, tx + tw - 18.0f, ry + 13.0f,
+                 ir_hex(0xf4f4f0, fade), IR_ALIGN_RIGHT, val);
+    r_rect(tx, ry + rh - 0.5f, tw, 1.0f, ir_hex(0xffffff, 0.09f * fade));
+  }
+  static const UiHint hints[] = {
+    { "Enter / R", "Play Again" },
+    { "Esc", "Quit" }
+  };
+  draw_hints_centered(hints, 2, cx, my + mh - 52.0f, 30.0f, F_SEMI_16,
+                      F_REG_24, 30.0f, fade);
+}
+
 /* ------------------------------------------------------------------ */
 /* Top-level draw                                                      */
 /* ------------------------------------------------------------------ */
@@ -3398,6 +3788,9 @@ void ui_draw(const Game *g, float lw, float lh, float fps) {
       break;
     case SCR_SAFE:
       draw_safe_screen(g, lw, lh);
+      break;
+    case SCR_COMPLETE:
+      draw_complete_screen(g, lw, lh);
       break;
     default:
       break;
