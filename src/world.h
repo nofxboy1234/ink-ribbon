@@ -4,15 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ROOM_COUNT 70
-#define DOOR_COUNT 73
-#define WORLD_ITEM_COUNT 124
+#define ROOM_COUNT 71
+#define DOOR_COUNT 76
+#define WORLD_ITEM_COUNT 137
 #define FACILITY_COUNT 11
 #define WORLD_FILE_COUNT 14
-#define STAIR_COUNT 27
+#define STAIR_COUNT 28
 #define STAIR_LINK_COUNT 24
 #define PORTAL_COUNT 16
-#define EXTRA_WALL_COUNT 90
+#define EXTRA_WALL_COUNT 98
 #define WINDOW_COUNT 7
 #define PUZZLE_COUNT 26
 
@@ -133,6 +133,16 @@ typedef enum ItemId {
   ITEM_LARGE_GEAR,
   ITEM_POWER_PART,
   ITEM_GARAGE_CARD,
+  ITEM_VALVE_HANDLE,
+  ITEM_MAP_UPPER,
+  ITEM_PORTABLE_SAFE,
+  ITEM_SPARE_KEY,
+  ITEM_CAR_KEY,
+  ITEM_JMB_HP3,
+  ITEM_SHOULDER_STOCK,
+  ITEM_GUNPOWDER_LARGE,
+  ITEM_HP_ROUNDS,
+  ITEM_SUPPRESSOR_MQ11,
   ITEM_COUNT
 } ItemId;
 
@@ -166,7 +176,8 @@ typedef enum PuzzleKind {
   PUZ_FIRE_VALVE,
   PUZ_CLOCK,
   PUZ_POWER_PANEL,
-  PUZ_CARD_READER
+  PUZ_CARD_READER,
+  PUZ_VALVE
 } PuzzleKind;
 
 typedef struct Rect {

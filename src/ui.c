@@ -1814,6 +1814,8 @@ static void draw_suit_club(float cx, float cy, float s, IrColor col);
 static void draw_suit_diamond(float cx, float cy, float s, IrColor col);
 static float room_door_alpha(const Room *r);
 static void draw_hazard_strip(float x0, float x1, float y, float th, float a);
+static void draw_hazard_strip_vertical(float x, float y0, float y1, float th,
+                                       float a);
 
 static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   if (d->floor != g->view_floor) {
@@ -1838,7 +1840,11 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   float th = gate ? ir_clampf(3.0f * m->z, 5.0f, 26.0f)
                   : ir_clampf(3.6f * m->z, 5.0f, 26.0f);
   if (d->mark == DMARK_HAZARD) {
-    draw_hazard_strip(cx - len * 0.5f, cx + len * 0.5f, cy, th, a);
+    if (d->horizontal) {
+      draw_hazard_strip(cx - len * 0.5f, cx + len * 0.5f, cy, th, a);
+    } else {
+      draw_hazard_strip_vertical(cx, cy - len * 0.5f, cy + len * 0.5f, th, a);
+    }
     return;
   }
   float w = d->horizontal ? len : th;
@@ -2124,6 +2130,37 @@ static void draw_hazard_strip(float x0, float x1, float y, float th, float a) {
     }
   }
   r_rect_outline(x0 - 2.0f, y - th * 0.5f - 1.0f, x1 - x0 + 4.0f, th + 2.0f,
+                 1.0f, ir_hex(0x351414, 0.92f * a));
+}
+
+static void draw_hazard_strip_vertical(float x, float y0, float y1, float th,
+                                       float a) {
+  if (y1 <= y0 + 1.0f || a <= 0.01f) {
+    return;
+  }
+  r_rect(x - th * 0.5f - 1.0f, y0 - 2.0f, th + 2.0f, y1 - y0 + 4.0f,
+         ir_hex(0x0b0808, 0.95f * a));
+  float slant = th * 0.68f;
+  float step = th * 0.92f;
+  for (float sy = y0 - th; sy < y1 + th; sy += step) {
+    float ax = x + th * 0.5f, ay = sy;
+    float bx = x - th * 0.5f, by = sy + slant;
+    if (ay < y0) {
+      float t = (y0 - ay) / (by - ay);
+      ax = ax + (bx - ax) * t;
+      ay = y0;
+    }
+    if (by > y1) {
+      float t = (y1 - ay) / (by - ay);
+      bx = ax + (bx - ax) * t;
+      by = y1;
+    }
+    if (by > ay + 0.1f) {
+      r_line(ax, ay, bx, by, ir_clampf(th * 0.34f, 1.8f, 4.5f),
+             ir_hex(0xc93434, 0.95f * a));
+    }
+  }
+  r_rect_outline(x - th * 0.5f - 1.0f, y0 - 2.0f, th + 2.0f, y1 - y0 + 4.0f,
                  1.0f, ir_hex(0x351414, 0.92f * a));
 }
 

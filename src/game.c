@@ -446,8 +446,8 @@ const char *game_objective_text(const Game *g) {
 static bool write_save_state(const Game *g, int slot) {
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
-  memcpy(st.magic, "IRSTATE3", 8);
-  st.version = 3;
+  memcpy(st.magic, "IRSTATE4", 8);
+  st.version = 4;
   st.px = g->px;
   st.py = g->py;
   st.facing = g->facing;
@@ -970,8 +970,8 @@ static bool do_load(Game *g, int slot) {
     got = fread(&st, 1, sizeof(st), f);
     fclose(f);
   }
-  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE3", 8) != 0 ||
-      st.version != 3 || st.player_floor < 0 ||
+  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE4", 8) != 0 ||
+      st.version != 4 || st.player_floor < 0 ||
       st.player_floor >= FLOOR_COUNT) {
     game_toast(g, "Save data unavailable.");
     return false;
@@ -1277,6 +1277,18 @@ static void do_map_interact(Game *g) {
         }
       }
       game_toast(g, "Obtained Police Station B1 Map.");
+      return;
+    }
+    if (it->item == ITEM_MAP_UPPER) {
+      it->collected = true;
+      g->near_kind = NEAR_NONE;
+      for (int i = 0; i < ROOM_COUNT; i++) {
+        if (g->world.rooms[i].floor == FLOOR_2F ||
+            g->world.rooms[i].floor == FLOOR_3F) {
+          g->world.rooms[i].outlined = true;
+        }
+      }
+      game_toast(g, "Obtained Police Station Upper Floors Map.");
       return;
     }
     if (it->item == ITEM_HIP_POUCH) {
@@ -1596,6 +1608,20 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Water valve opened. Fire extinguished.");
+      return;
+    }
+    if (p->kind == PUZ_VALVE) {
+      int slot = game_find_item_slot(g, ITEM_VALVE_HANDLE);
+      if (slot < 0) {
+        game_toast(g, "A Valve Handle is required to shut off the steam.");
+        return;
+      }
+      g->inv[slot].used = true;
+      unlock_door(g, 73);
+      p->solved = true;
+      g->puzzles_solved++;
+      g->near_kind = NEAR_NONE;
+      game_toast(g, "Steam shut off.");
       return;
     }
     if (p->kind == PUZ_CLOCK) {
@@ -2261,6 +2287,17 @@ static void execute_item_action(Game *g, int action) {
         st->upgraded = false;
         inv_update_count(g);
         game_toast(g, "Revealed USB Dongle Key.");
+        g->action_open = false;
+        break;
+      }
+      if (st->id == ITEM_PORTABLE_SAFE) {
+        st->id = ITEM_SPARE_KEY;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Opened the Portable Safe. Obtained a Spare Key.");
         g->action_open = false;
         break;
       }
