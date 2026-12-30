@@ -446,8 +446,8 @@ const char *game_objective_text(const Game *g) {
 static bool write_save_state(const Game *g, int slot) {
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
-  memcpy(st.magic, "IRSTATE2", 8);
-  st.version = 2;
+  memcpy(st.magic, "IRSTATE3", 8);
+  st.version = 3;
   st.px = g->px;
   st.py = g->py;
   st.facing = g->facing;
@@ -970,8 +970,8 @@ static bool do_load(Game *g, int slot) {
     got = fread(&st, 1, sizeof(st), f);
     fclose(f);
   }
-  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE2", 8) != 0 ||
-      st.version != 2 || st.player_floor < 0 ||
+  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE3", 8) != 0 ||
+      st.version != 3 || st.player_floor < 0 ||
       st.player_floor >= FLOOR_COUNT) {
     game_toast(g, "Save data unavailable.");
     return false;
