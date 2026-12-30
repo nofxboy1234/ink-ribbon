@@ -1134,7 +1134,7 @@ void world_init(World *w) {
   add_rect(&w->rooms[18], 24, 244, 174, 264);
   add_rect(&w->rooms[18], 24, 6, 46, 244);
   add_rect(&w->rooms[18], 46, 6, 106, 26);
-  add_rect(&w->rooms[18], 106, 62, 134, 244);
+  add_rect(&w->rooms[18], 106, 6, 134, 244);
   add_rect(&w->rooms[18], 134, 114, 204, 136);
   add_rect(&w->rooms[18], 182, 6, 204, 114);
   add_rect(&w->rooms[18], 204, 6, 242, 38);
@@ -1288,10 +1288,6 @@ void world_init(World *w) {
   } static_gaps[] = {
     { 0, { false, 176.0f, 320.0f, 348.0f } },
     { 1, { false, 176.0f, 320.0f, 348.0f } },
-    { 1, { false, 211.0f, 340.0f, 371.0f } },
-    { 2, { false, 211.0f, 340.0f, 371.0f } },
-    { 2, { false, 352.0f, 320.0f, 340.0f } },
-    { 3, { false, 352.0f, 320.0f, 340.0f } },
     { 6, { false, 587.0f, 166.0f, 184.0f } },
     { 7, { false, 587.0f, 166.0f, 184.0f } },
     { 16, { false, 250.0f, 228.0f, 250.0f } },
@@ -1701,7 +1697,7 @@ void world_init(World *w) {
     { ITEM_LC_AMMO, 6, 200.0f, 236.0f, FLOOR_1F, 17 },
     { ITEM_GREEN_HERB, 1, 214.0f, 30.0f, FLOOR_1F, 18 },
     { ITEM_WOODEN_BOARDS, 1, 234.0f, 32.0f, FLOOR_1F, 18 },
-    { ITEM_LC_AMMO, 3, 120.0f, 72.0f, FLOOR_1F, 18 },
+    { ITEM_LC_AMMO, 3, 120.0f, 18.0f, FLOOR_1F, 18 },
     { ITEM_MAP_1F, 1, 62.0f, 36.0f, FLOOR_1F, 19 },
     { ITEM_LC_AMMO, 4, 92.0f, 42.0f, FLOOR_1F, 19 },
     { ITEM_GREEN_HERB, 1, 78.0f, 98.0f, FLOOR_1F, 20 },
@@ -1759,7 +1755,7 @@ void world_init(World *w) {
     { ITEM_FLAME_ROUNDS, 2, 114.0f, 124.0f, FLOOR_2F, 50 },
     { ITEM_LC_AMMO, 6, 104.0f, 118.0f, FLOOR_2F, 50 },
     { ITEM_MQ11, 24, 98.0f, 78.0f, FLOOR_2F, 51 },
-    { ITEM_GUNPOWDER, 1, 106.0f, 214.0f, FLOOR_2F, 52 },
+    { ITEM_GUNPOWDER, 1, 100.0f, 214.0f, FLOOR_2F, 52 },
     { ITEM_PORTABLE_SAFE, 1, 78.0f, 204.0f, FLOOR_2F, 52 },
     { ITEM_SMG_AMMO, 50, 462.0f, 56.0f, FLOOR_2F, 54 },
     { ITEM_HEART_KEY, 1, 406.0f, 168.0f, FLOOR_2F, 55 },
@@ -1893,7 +1889,7 @@ void world_init(World *w) {
   w->stairs[24] = (StairGraphic){ FLOOR_UG_MIDDLE, 66, 367.0f, 78.0f, 385.0f, 112.0f, 10, false, 0, true };
   w->stairs[25] = (StairGraphic){ FLOOR_UG_MIDDLE, 66, 348.0f, 113.0f, 368.0f, 125.0f, 8, false, 0, false };
   w->stairs[26] = (StairGraphic){ FLOOR_UG_MIDDLE, 67, 177.0f, 116.0f, 203.0f, 146.0f, 10, false, 0, true };
-  w->stairs[27] = (StairGraphic){ FLOOR_UG_UPPER, 65, 304.0f, 118.0f, 318.0f, 126.0f, 6, false, 0, true };
+  w->stairs[27] = (StairGraphic){ FLOOR_UG_UPPER, 65, 304.0f, 114.0f, 318.0f, 126.0f, 4, false, 0, true };
 
   /* Unified hysteresis-protected stair links. */
   static const StairLink stair_link_tbl[STAIR_LINK_COUNT] = {
@@ -1969,6 +1965,7 @@ void world_init(World *w) {
     { FLOOR_1F, 18, { 24.0f, 166.0f, 29.0f, 166.0f, 0 } },
     { FLOOR_1F, 18, { 41.0f, 166.0f, 46.0f, 166.0f, 0 } },
     { FLOOR_1F, 18, { 204.0f, 22.0f, 242.0f, 22.0f, 0 } },
+    { FLOOR_1F, 18, { 106.0f, 6.0f, 106.0f, 26.0f, 0 } },
     { FLOOR_1F, 21, { 134.0f, 100.0f, 150.0f, 100.0f, 0 } },
     { FLOOR_1F, 21, { 150.0f, 100.0f, 150.0f, 114.0f, 0 } },
     { FLOOR_1F, 22, { 216.0f, 88.0f, 242.0f, 88.0f, 0 } },
@@ -2011,10 +2008,16 @@ void world_init(World *w) {
     { FLOOR_2F, 50, { 96.0f, 108.0f, 96.0f, 138.0f, 0 } },
     { FLOOR_2F, 50, { 68.0f, 138.0f, 74.0f, 138.0f, 0 } },
     { FLOOR_2F, 50, { 86.0f, 138.0f, 96.0f, 138.0f, 0 } },
+    { FLOOR_2F, 50, { 68.0f, 168.0f, 88.0f, 168.0f, 0 } },
+    { FLOOR_2F, 50, { 88.0f, 168.0f, 88.0f, 196.0f, 0 } },
+    { FLOOR_2F, 52, { 112.0f, 196.0f, 112.0f, 224.0f, 0 } },
     { FLOOR_2F, 57, { 524.0f, 32.0f, 524.0f, 72.0f, 0 } },
     { FLOOR_2F, 57, { 548.0f, 32.0f, 548.0f, 72.0f, 0 } },
     { FLOOR_2F, 57, { 572.0f, 32.0f, 572.0f, 72.0f, 0 } },
     { FLOOR_2F, 57, { 584.0f, 18.0f, 616.0f, 18.0f, 0 } },
+    { FLOOR_2F, 57, { 572.0f, 72.0f, 572.0f, 84.0f, 0 } },
+    { FLOOR_2F, 57, { 548.0f, 84.0f, 572.0f, 84.0f, 0 } },
+    { FLOOR_2F, 57, { 548.0f, 84.0f, 548.0f, 114.0f, 0 } },
     /* 3F */
     { FLOOR_3F, 58, { 46.0f, 136.0f, 76.0f, 136.0f, 0 } },
     { FLOOR_3F, 58, { 96.0f, 136.0f, 126.0f, 136.0f, 0 } },
@@ -2047,6 +2050,8 @@ void world_init(World *w) {
     { FLOOR_UG_MIDDLE, 66, { 348.0f, 112.0f, 366.0f, 112.0f, 0 } },
     { FLOOR_UG_MIDDLE, 66, { 348.0f, 78.0f, 348.0f, 112.0f, 0 } },
     { FLOOR_UG_MIDDLE, 67, { 176.0f, 170.0f, 190.0f, 170.0f, 0 } },
+    { FLOOR_UG_MIDDLE, 67, { 228.0f, 92.0f, 228.0f, 96.0f, 0 } },
+    { FLOOR_UG_MIDDLE, 67, { 228.0f, 106.0f, 228.0f, 114.0f, 0 } },
   };
   memcpy(w->extra_walls, ew_tbl, sizeof(ew_tbl));
 
