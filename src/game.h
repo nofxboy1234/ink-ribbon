@@ -7,7 +7,7 @@
 #include "world.h"
 
 #define INV_SLOTS 12
-#define ITEM_BOX_MAX 48
+#define ITEM_BOX_MAX 128
 #define SAVE_SLOTS 8
 #define IR_KEY_COUNT 512
 #define TOAST_DURATION 2.2f

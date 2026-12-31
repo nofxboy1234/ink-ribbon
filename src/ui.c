@@ -1776,8 +1776,8 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   }
   float bar_w = ir_clampf(1.45f * m->z, 1.4f, 7.0f);
   float rail_w = ir_clampf(0.55f * m->z, 1.6f, 3.2f);
-  /* Upper horizontal run: x 594..626, y 214..229 (fade right -> left). */
-  float hx0 = mv_sx(m, 594.0f), hx1 = mv_sx(m, 626.0f);
+  /* Upper horizontal run: x 598..631, y 214..229 (fade right -> left). */
+  float hx0 = mv_sx(m, 598.0f), hx1 = mv_sx(m, 631.0f);
   float hy0 = mv_sy(m, 214.0f), hy1 = mv_sy(m, 229.0f);
   IrColor rail_l = ir_hex(0x7c807c, 0.05f * 0.80f * alpha);
   IrColor rail_r = ir_hex(0x7c807c, 0.92f * 0.80f * alpha);
@@ -1785,17 +1785,17 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   r_rect_grad_h(hx0, hy1 - rail_w * 0.5f, hx1 - hx0, rail_w, rail_l, rail_r);
   for (int i = 0; i < 15; i++) {
     float t = (float)i / 14.0f;
-    float wx = 594.0f + (626.0f - 594.0f) * t;
+    float wx = 598.0f + (631.0f - 598.0f) * t;
     float a = (0.05f + 0.87f * t) * alpha;
     float px = mv_sx(m, wx);
     r_rect(px - bar_w * 0.5f, hy0, bar_w, hy1 - hy0, ir_hex(0x7c807c, a));
   }
-  /* Crisp open landing: x 626..638, y 214..229. */
-  float lx = mv_sx(m, 626.0f), ly = mv_sy(m, 214.0f);
-  float lw = mv_sx(m, 638.0f) - lx, lh = mv_sy(m, 229.0f) - ly;
+  /* Crisp open landing: x 631..645, y 214..229. */
+  float lx = mv_sx(m, 631.0f), ly = mv_sy(m, 214.0f);
+  float lw = mv_sx(m, 645.0f) - lx, lh = mv_sy(m, 229.0f) - ly;
   r_rect_outline(lx, ly, lw, lh, rail_w, ir_hex(0x8a8f8b, 0.86f * alpha));
-  /* Lower vertical run: x 626..638, y 229..244. */
-  float vx0 = mv_sx(m, 626.0f), vx1 = mv_sx(m, 638.0f);
+  /* Lower vertical run: x 631..645, y 229..244. */
+  float vx0 = mv_sx(m, 631.0f), vx1 = mv_sx(m, 645.0f);
   float vy0 = mv_sy(m, 229.0f), vy1 = mv_sy(m, 244.0f);
   IrColor rail = ir_hex(0x8a8f8b, 0.86f * alpha);
   r_rect(vx0 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
