@@ -29,6 +29,11 @@
 #define PUZZLE_RANGE 12.0f
 #define PORTAL_RANGE 14.0f
 
+#define ITEM_GRID_X 1228.0f
+#define ITEM_GRID_Y 224.0f
+#define ITEM_SLOT_SZ 86.0f
+#define ITEM_SLOT_GAP 12.0f
+
 #define REVEAL_SECONDS 0.48f
 #define SAVE_FILE "saves.dat"
 #define FLOOR_FLASH_SECONDS 0.9f
@@ -65,6 +70,7 @@ typedef struct SaveStateV1 {
   bool file_collected[WORLD_FILE_COUNT];
   bool window_boarded[WINDOW_COUNT];
   bool puzzle_solved[PUZZLE_COUNT];
+  bool container_opened[CONTAINER_COUNT];
   float playtime;
   int medallions_placed;
   int elec_parts_placed;
@@ -232,7 +238,7 @@ bool game_item_discardable(const ItemStack *st) {
          st->id == ITEM_MIXED_HERB_GRB;
 }
 
-int game_item_actions(const ItemStack *st, int actions[6]) {
+int game_item_actions(const ItemStack *st, int actions[7]) {
   int n = 0;
   if (!st || st->id == ITEM_NONE) {
     return 0;
@@ -254,6 +260,7 @@ int game_item_actions(const ItemStack *st, int actions[6]) {
   if (game_item_discardable(st)) {
     actions[n++] = ACT_DISCARD;
   }
+  actions[n++] = ACT_MOVE;
   return n;
 }
 
@@ -265,6 +272,7 @@ const char *game_action_name(int action) {
     case ACT_EXAMINE: return "Examine";
     case ACT_COMBINE: return "Combine";
     case ACT_DISCARD: return "Discard";
+    case ACT_MOVE: return "Move";
     default: return "";
   }
 }
@@ -277,6 +285,7 @@ const char *game_action_hint(int action) {
     case ACT_EXAMINE: return "Examine item.";
     case ACT_COMBINE: return "Combine items.";
     case ACT_DISCARD: return "Discard item.";
+    case ACT_MOVE: return "Move item to another slot.";
     default: return "";
   }
 }
@@ -446,8 +455,8 @@ const char *game_objective_text(const Game *g) {
 static bool write_save_state(const Game *g, int slot) {
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
-  memcpy(st.magic, "IRSTATE4", 8);
-  st.version = 4;
+  memcpy(st.magic, "IRSTATE5", 8);
+  st.version = 5;
   st.px = g->px;
   st.py = g->py;
   st.facing = g->facing;
@@ -487,6 +496,9 @@ static bool write_save_state(const Game *g, int slot) {
   }
   for (int i = 0; i < PUZZLE_COUNT; i++) {
     st.puzzle_solved[i] = g->world.puzzles[i].solved;
+  }
+  for (int i = 0; i < CONTAINER_COUNT; i++) {
+    st.container_opened[i] = g->world.containers[i].opened;
   }
   st.playtime = g->playtime;
   st.medallions_placed = g->medallions_placed;
@@ -620,6 +632,89 @@ static void box_clamp(Game *g) {
   }
 }
 
+static bool item_spent(const Game *g, ItemId id) {
+  const World *w = &g->world;
+  switch (id) {
+    case ITEM_COURTYARD_KEY:
+      return w->doors[2].state == DOOR_UNLOCKED;
+    case ITEM_CUTTING_TOOL:
+      return w->doors[5].state == DOOR_UNLOCKED &&
+             w->doors[10].state == DOOR_UNLOCKED &&
+             w->doors[17].state == DOOR_UNLOCKED;
+    case ITEM_SPADE_KEY:
+      return w->doors[14].state == DOOR_UNLOCKED &&
+             w->doors[26].state == DOOR_UNLOCKED &&
+             w->doors[28].state == DOOR_UNLOCKED;
+    case ITEM_HEART_KEY:
+      return w->doors[21].state == DOOR_UNLOCKED &&
+             w->doors[33].state == DOOR_UNLOCKED &&
+             w->doors[65].state == DOOR_UNLOCKED;
+    case ITEM_DIAMOND_KEY:
+      return w->doors[38].state == DOOR_UNLOCKED &&
+             w->doors[41].state == DOOR_UNLOCKED &&
+             w->doors[52].state == DOOR_UNLOCKED;
+    case ITEM_KEY_CARD:
+      return w->puzzles[6].solved;
+    case ITEM_VALVE_HANDLE:
+      return w->puzzles[12].solved;
+    case ITEM_USB_DONGLE:
+      return w->puzzles[17].solved && w->containers[23].opened;
+    case ITEM_CAR_KEY:
+      return w->containers[22].opened;
+    case ITEM_SPARE_KEY:
+      return w->containers[5].opened && w->containers[7].opened &&
+             w->containers[8].opened && w->containers[9].opened;
+    case ITEM_GARAGE_CARD:
+      return w->puzzles[23].solved;
+    default:
+      return false;
+  }
+}
+
+static void toast_append_discard(Game *g, const char *name) {
+  if (g->toast_t > 0.0f && g->toast[0] != '\0') {
+    size_t len = strlen(g->toast);
+    if (len < sizeof(g->toast) - 1) {
+      snprintf(g->toast + len, sizeof(g->toast) - len,
+               " (Discarded %s.)", name);
+    }
+    g->toast_t = TOAST_DURATION;
+    return;
+  }
+  char buf[160];
+  snprintf(buf, sizeof(buf), "Discarded %s.", name);
+  game_toast(g, buf);
+}
+
+static void auto_discard_spent_items(Game *g) {
+  bool inv_changed = false;
+  for (int i = 0; i < INV_SLOTS; i++) {
+    ItemStack *st = &g->inv[i];
+    if (st->id == ITEM_NONE || !item_spent(g, st->id)) {
+      continue;
+    }
+    const ItemDef *d = item_def(st->id);
+    const char *name = d ? d->name : "item";
+    inv_clear_slot(st);
+    inv_changed = true;
+    toast_append_discard(g, name);
+  }
+  if (inv_changed) {
+    inv_update_count(g);
+  }
+  for (int i = 0; i < g->box_count;) {
+    ItemStack *st = &g->box[i];
+    if (st->id != ITEM_NONE && item_spent(g, st->id)) {
+      const ItemDef *d = item_def(st->id);
+      const char *name = d ? d->name : "item";
+      box_remove_entry(g, i);
+      toast_append_discard(g, name);
+    } else {
+      i++;
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Screen transitions                                                  */
 /* ------------------------------------------------------------------ */
@@ -628,6 +723,8 @@ static void clear_transient(Game *g) {
   g->action_open = false;
   g->action_sel = 0;
   g->combine_mode = false;
+  g->move_mode = false;
+  g->move_src = -1;
   g->confirm_discard = false;
   g->discard_choice = 1;
   g->overwrite_modal = false;
@@ -776,6 +873,10 @@ static void compute_near(Game *g) {
     if (it->collected || it->floor != f) {
       continue;
     }
+    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+        !g->world.containers[it->container_id].opened) {
+      continue;
+    }
     const Room *r = &g->world.rooms[it->room_id];
     if (!r->revealed || r->reveal < 0.35f) {
       continue;
@@ -791,6 +892,30 @@ static void compute_near(Game *g) {
       g->near_wy = it->y;
       snprintf(g->near_action, sizeof(g->near_action), "Pick up %s",
                item_def(it->item)->name);
+    }
+  }
+  for (int i = 0; i < CONTAINER_COUNT; i++) {
+    Container *c = &g->world.containers[i];
+    if (c->opened || c->floor != f) {
+      continue;
+    }
+    const Room *r = &g->world.rooms[c->room_id];
+    if (!r->revealed || r->reveal < 0.35f) {
+      continue;
+    }
+    float qx = ir_clampf(g->px, c->x0, c->x1);
+    float qy = ir_clampf(g->py, c->y0, c->y1);
+    float dx = g->px - qx;
+    float dy = g->py - qy;
+    float d2 = dx * dx + dy * dy;
+    float dist = sqrtf(d2);
+    if (dist <= 8.5f && d2 < best) {
+      best = d2;
+      g->near_kind = NEAR_CONTAINER;
+      g->near_index = i;
+      g->near_wx = (c->x0 + c->x1) * 0.5f;
+      g->near_wy = (c->y0 + c->y1) * 0.5f;
+      snprintf(g->near_action, sizeof(g->near_action), "Open %s", c->name);
     }
   }
   for (int i = 0; i < WORLD_FILE_COUNT; i++) {
@@ -970,8 +1095,8 @@ static bool do_load(Game *g, int slot) {
     got = fread(&st, 1, sizeof(st), f);
     fclose(f);
   }
-  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE4", 8) != 0 ||
-      st.version != 4 || st.player_floor < 0 ||
+  if (got != sizeof(st) || memcmp(st.magic, "IRSTATE5", 8) != 0 ||
+      st.version != 5 || st.player_floor < 0 ||
       st.player_floor >= FLOOR_COUNT) {
     game_toast(g, "Save data unavailable.");
     return false;
@@ -1017,6 +1142,9 @@ static bool do_load(Game *g, int slot) {
   }
   for (int i = 0; i < PUZZLE_COUNT; i++) {
     g->world.puzzles[i].solved = st.puzzle_solved[i];
+  }
+  for (int i = 0; i < CONTAINER_COUNT; i++) {
+    g->world.containers[i].opened = st.container_opened[i];
   }
   g->playtime = st.playtime;
   g->medallions_placed = st.medallions_placed;
@@ -1140,6 +1268,7 @@ static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
   } else {
     game_toast(g, "Unlocked the door.");
   }
+  auto_discard_spent_items(g);
   return true;
 }
 
@@ -1177,6 +1306,7 @@ static bool complete_puzzle(Game *g, int pidx) {
   }
   PuzzleSpot *p = &g->world.puzzles[pidx];
   if (p->solved) {
+    auto_discard_spent_items(g);
     return true;
   }
   if (p->kind == PUZ_DIAL && (p->id == 0 || p->id == 1)) {
@@ -1189,6 +1319,7 @@ static bool complete_puzzle(Game *g, int pidx) {
         open_map(g);
       }
       game_toast(g, p->id == 0 ? "Left lock opened." : "Right lock opened.");
+      auto_discard_spent_items(g);
       return true;
     }
     int slot = inv_add_stack(g, ITEM_SPEED_LOADER, 1, false, false);
@@ -1202,6 +1333,7 @@ static bool complete_puzzle(Game *g, int pidx) {
       open_map(g);
     }
     game_toast(g, "Obtained Speed Loader (SLS 60).");
+    auto_discard_spent_items(g);
     return true;
   }
   if (p->reward1 == ITEM_HIP_POUCH) {
@@ -1217,6 +1349,7 @@ static bool complete_puzzle(Game *g, int pidx) {
       open_map(g);
     }
     game_toast(g, "Inventory expanded! (+2 slots)");
+    auto_discard_spent_items(g);
     return true;
   }
   if (p->reward1 != ITEM_NONE &&
@@ -1244,10 +1377,45 @@ static bool complete_puzzle(Game *g, int pidx) {
     snprintf(buf, sizeof(buf), "Obtained %s.", item_def(p->reward2)->name);
     game_toast(g, buf);
   }
+  auto_discard_spent_items(g);
   return true;
 }
 
 static void do_map_interact(Game *g) {
+  if (g->near_kind == NEAR_CONTAINER) {
+    int ci = g->near_index;
+    if (ci < 0 || ci >= CONTAINER_COUNT) {
+      return;
+    }
+    Container *c = &g->world.containers[ci];
+    if (c->opened) {
+      return;
+    }
+    if (c->required_item != ITEM_NONE) {
+      bool ok = false;
+      if (ci == 23) {
+        ok = game_find_item_slot(g, ITEM_USB_DONGLE) >= 0 ||
+             game_find_item_slot(g, ITEM_STARS_BADGE) >= 0;
+      } else {
+        ok = game_find_item_slot(g, c->required_item) >= 0;
+      }
+      if (!ok) {
+        const ItemDef *rd = item_def(c->required_item);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "%s is required.",
+                 rd ? rd->name : "An item");
+        game_toast(g, buf);
+        return;
+      }
+    }
+    c->opened = true;
+    g->near_kind = NEAR_NONE;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Opened %s.", c->name);
+    game_toast(g, buf);
+    auto_discard_spent_items(g);
+    return;
+  }
   if (g->near_kind == NEAR_ITEM) {
     int wi = g->near_index;
     if (wi < 0 || wi >= WORLD_ITEM_COUNT) {
@@ -1255,6 +1423,10 @@ static void do_map_interact(Game *g) {
     }
     WorldItem *it = &g->world.items[wi];
     if (it->collected) {
+      return;
+    }
+    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+        !g->world.containers[it->container_id].opened) {
       return;
     }
     if (it->item == ITEM_MAP_1F) {
@@ -1469,29 +1641,19 @@ static void do_map_interact(Game *g) {
       }
       g->near_kind = NEAR_NONE;
       game_toast(g, "Inserted Electrical Part. Shutter opened.");
+      auto_discard_spent_items(g);
       return;
     }
-    if (p->kind == PUZ_DIAL) {
-      g->active_puzzle = pi;
-      g->dial_letters[0] = 'A';
-      g->dial_letters[1] = 'A';
-      g->dial_letters[2] = 'A';
-      g->dial_sel = 0;
-      g->screen = SCR_DIAL;
-      g->active_tab = -1;
-      g->ui_fade = 0.0f;
-      clear_transient(g);
-      return;
-    }
-    if (p->kind == PUZ_SAFE) {
-      g->active_puzzle = pi;
-      g->safe_dial = 0;
-      g->safe_step = 0;
-      g->safe_last_dir = 0;
-      g->screen = SCR_SAFE;
-      g->active_tab = -1;
-      g->ui_fade = 0.0f;
-      clear_transient(g);
+    if (p->kind == PUZ_DIAL || p->kind == PUZ_SAFE) {
+      if (p->required_file >= 0 && !g->file_acquired[p->required_file]) {
+        const FileDef *fd = file_def(p->required_file);
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Requires file: %s.",
+                 fd ? fd->title : "unknown");
+        game_toast(g, buf);
+        return;
+      }
+      complete_puzzle(g, pi);
       return;
     }
     if (p->kind == PUZ_KEYCARD) {
@@ -1535,6 +1697,7 @@ static void do_map_interact(Game *g) {
       } else {
         game_toast(g, "The Goddess Statue requires three medallions.");
       }
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_ART_STATUE) {
@@ -1560,6 +1723,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Inserted USB Dongle Key. Armory door unlocked.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_C4) {
@@ -1575,6 +1739,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Detonated the C4. Barricade destroyed.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_JACK) {
@@ -1591,6 +1756,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Moved the bookcase. Bridge unlocked.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_ELEV_POWER) {
@@ -1599,6 +1765,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Express Elevator power restored.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_FIRE_VALVE) {
@@ -1608,6 +1775,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Water valve opened. Fire extinguished.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_VALVE) {
@@ -1622,6 +1790,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Steam shut off.");
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_CLOCK) {
@@ -1640,6 +1809,7 @@ static void do_map_interact(Game *g) {
       if (g->elec_parts_placed >= 2) {
         unlock_door(g, 56);
         p->solved = true;
+        auto_discard_spent_items(g);
         return;
       }
       int slot = game_find_item_slot(g, ITEM_POWER_PART);
@@ -1664,6 +1834,7 @@ static void do_map_interact(Game *g) {
       } else {
         game_toast(g, "Inserted Electronic Part. The panel needs more power.");
       }
+      auto_discard_spent_items(g);
       return;
     }
     if (p->kind == PUZ_CARD_READER) {
@@ -1679,6 +1850,7 @@ static void do_map_interact(Game *g) {
       g->puzzles_solved++;
       g->near_kind = NEAR_NONE;
       game_toast(g, "Parking Garage exit gate opened.");
+      auto_discard_spent_items(g);
       return;
     }
   }
@@ -1720,15 +1892,72 @@ static void do_map_interact(Game *g) {
   }
 }
 
-static void grid_nav(int *sel, const Input *in) {
-  int col = (*sel) % 4;
-  int row = (*sel) / 4;
-  if (row < 0 || row > 2) row = 0;
-  if (nav_left(in)) col = (col + 3) % 4;
-  if (nav_right(in)) col = (col + 1) % 4;
-  if (nav_up(in)) row = (row + 2) % 3;
-  if (nav_down(in)) row = (row + 1) % 3;
+static void grid_nav(int *sel, const Input *in, int capacity) {
+  if (capacity < 1) {
+    *sel = 0;
+    return;
+  }
+  if (capacity > INV_SLOTS) {
+    capacity = INV_SLOTS;
+  }
+  int cur = *sel;
+  if (cur < 0 || cur >= capacity) {
+    cur = 0;
+  }
+  int row = cur / 4;
+  int col = cur % 4;
+  int rows = (capacity + 3) / 4;
+  int row_len = capacity - row * 4;
+  if (row_len > 4) {
+    row_len = 4;
+  }
+  if (nav_left(in)) {
+    if (col > 0) {
+      col--;
+    } else {
+      row = (row + rows - 1) % rows;
+      row_len = capacity - row * 4;
+      if (row_len > 4) row_len = 4;
+      col = row_len - 1;
+    }
+  }
+  if (nav_right(in)) {
+    if (col + 1 < row_len) {
+      col++;
+    } else {
+      row = (row + 1) % rows;
+      col = 0;
+    }
+  }
+  if (nav_up(in)) {
+    row = (row + rows - 1) % rows;
+    row_len = capacity - row * 4;
+    if (row_len > 4) row_len = 4;
+    if (col >= row_len) col = row_len - 1;
+  }
+  if (nav_down(in)) {
+    row = (row + 1) % rows;
+    row_len = capacity - row * 4;
+    if (row_len > 4) row_len = 4;
+    if (col >= row_len) col = row_len - 1;
+  }
   *sel = row * 4 + col;
+}
+
+static int items_grid_hit(const Input *in) {
+  if (!in->mouse_pressed[0]) {
+    return -1;
+  }
+  float step = ITEM_SLOT_SZ + ITEM_SLOT_GAP;
+  for (int i = 0; i < INV_SLOTS; i++) {
+    float x = ITEM_GRID_X + (float)(i % 4) * step;
+    float y = ITEM_GRID_Y + (float)(i / 4) * step;
+    if (in->mouse_x >= x && in->mouse_x <= x + ITEM_SLOT_SZ &&
+        in->mouse_y >= y && in->mouse_y <= y + ITEM_SLOT_SZ) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 static bool handle_tab_hotkeys(Game *g, const Input *in) {
@@ -2268,39 +2497,6 @@ static void execute_item_action(Game *g, int action) {
   char buf[160];
   switch (action) {
     case ACT_USE:
-      if (st->id == ITEM_SCEPTER) {
-        st->id = ITEM_RED_JEWEL;
-        st->count = 1;
-        st->equipped = false;
-        st->used = false;
-        st->upgraded = false;
-        inv_update_count(g);
-        game_toast(g, "Extracted Red Jewel.");
-        g->action_open = false;
-        break;
-      }
-      if (st->id == ITEM_STARS_BADGE) {
-        st->id = ITEM_USB_DONGLE;
-        st->count = 1;
-        st->equipped = false;
-        st->used = false;
-        st->upgraded = false;
-        inv_update_count(g);
-        game_toast(g, "Revealed USB Dongle Key.");
-        g->action_open = false;
-        break;
-      }
-      if (st->id == ITEM_PORTABLE_SAFE) {
-        st->id = ITEM_SPARE_KEY;
-        st->count = 1;
-        st->equipped = false;
-        st->used = false;
-        st->upgraded = false;
-        inv_update_count(g);
-        game_toast(g, "Opened the Portable Safe. Obtained a Spare Key.");
-        g->action_open = false;
-        break;
-      }
       if (st->id == ITEM_MIXED_HERB || st->id == ITEM_FIRST_AID ||
           st->id == ITEM_GREEN_HERB || st->id == ITEM_MIXED_HERB_GR ||
           st->id == ITEM_MIXED_HERB_GB || st->id == ITEM_MIXED_HERB_GRB) {
@@ -2334,7 +2530,51 @@ static void execute_item_action(Game *g, int action) {
       break;
     case ACT_EXAMINE:
       g->action_open = false;
-      g->examine_t = 1.8f;
+      if (st->id == ITEM_SCEPTER) {
+        st->id = ITEM_RED_JEWEL;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Examined Scepter. Obtained Red Jewel.");
+      } else if (st->id == ITEM_STARS_BADGE) {
+        st->id = ITEM_USB_DONGLE;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Examined S.T.A.R.S. Badge. Revealed USB Dongle Key.");
+      } else if (st->id == ITEM_PORTABLE_SAFE) {
+        inv_clear_slot(st);
+        inv_update_count(g);
+        inv_add_stack(g, ITEM_SPARE_KEY, 1, false, false);
+        game_toast(g, "Examined Portable Safe. Obtained Spare Key.");
+      } else if (st->id == ITEM_LOVERS_RELIEF) {
+        st->id = ITEM_HEART_KEY;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Examined Lovers Relief. Obtained Heart Key.");
+      } else if (st->id == ITEM_TIN_BOX) {
+        st->id = ITEM_CAR_KEY;
+        st->count = 1;
+        st->equipped = false;
+        st->used = false;
+        st->upgraded = false;
+        inv_update_count(g);
+        game_toast(g, "Examined Tin Storage Box. Obtained Car Key.");
+      } else if (st->id == ITEM_BOXED_ELEC_PART) {
+        inv_clear_slot(st);
+        inv_update_count(g);
+        inv_add_stack(g, ITEM_POWER_PART, 1, false, false);
+        game_toast(g, "Examined Boxed Electronic Part. Obtained Electronic Part.");
+      } else {
+        g->examine_t = 1.8f;
+      }
       break;
     case ACT_COMBINE:
       g->combine_mode = true;
@@ -2346,6 +2586,11 @@ static void execute_item_action(Game *g, int action) {
         g->confirm_discard = true;
         g->discard_choice = 1; /* default No */
       }
+      break;
+    case ACT_MOVE:
+      g->move_mode = true;
+      g->move_src = g->items_sel;
+      g->action_open = false;
       break;
     default:
       break;
@@ -2380,6 +2625,57 @@ static void update_items(Game *g, const Input *in) {
     }
     return;
   }
+  int clicked = items_grid_hit(in);
+  if (clicked >= 0) {
+    if (clicked < g->inv_capacity) {
+      if (g->move_mode) {
+        if (clicked == g->move_src) {
+          g->items_sel = g->move_src;
+          g->move_mode = false;
+        } else if (g->move_src >= 0 && g->move_src < g->inv_capacity) {
+          ItemStack tmp = g->inv[g->move_src];
+          g->inv[g->move_src] = g->inv[clicked];
+          g->inv[clicked] = tmp;
+          g->items_sel = clicked;
+          g->move_mode = false;
+          inv_update_count(g);
+        }
+      } else {
+        g->items_sel = clicked;
+        g->action_open = false;
+        g->action_sel = 0;
+      }
+    }
+    return;
+  }
+  if (g->move_mode) {
+    if (k_cancel(in)) {
+      g->move_mode = false;
+      g->items_sel = g->move_src;
+      return;
+    }
+    grid_nav(&g->items_sel, in, g->inv_capacity);
+    if (k_confirm(in)) {
+      if (g->items_sel == g->move_src) {
+        g->move_mode = false;
+      } else if (g->items_sel >= 0 &&
+                 g->items_sel < g->inv_capacity) {
+        ItemStack tmp = g->inv[g->move_src];
+        g->inv[g->move_src] = g->inv[g->items_sel];
+        g->inv[g->items_sel] = tmp;
+        g->move_mode = false;
+        inv_update_count(g);
+      }
+    }
+    return;
+  }
+  if (kp(in, SAPP_KEYCODE_M) && !g->action_open && !g->combine_mode &&
+      !g->move_mode && !g->confirm_discard &&
+      g->inv[g->items_sel].id != ITEM_NONE) {
+    g->move_mode = true;
+    g->move_src = g->items_sel;
+    return;
+  }
   if (k_cancel(in)) {
     if (g->combine_mode) {
       g->combine_mode = false;
@@ -2392,7 +2688,7 @@ static void update_items(Game *g, const Input *in) {
     return;
   }
   if (g->combine_mode) {
-    grid_nav(&g->items_sel, in);
+    grid_nav(&g->items_sel, in, g->inv_capacity);
     if (k_confirm(in)) {
       if (g->items_sel == g->combine_src) {
         game_toast(g, "Select another item to combine.");
@@ -2406,7 +2702,7 @@ static void update_items(Game *g, const Input *in) {
     return;
   }
   if (g->action_open) {
-    int acts[6];
+    int acts[7];
     int nact = game_item_actions(&g->inv[g->items_sel], acts);
     if (nact == 0) {
       g->action_open = false;
@@ -2426,13 +2722,12 @@ static void update_items(Game *g, const Input *in) {
     }
     return;
   }
-  grid_nav(&g->items_sel, in);
+  grid_nav(&g->items_sel, in, g->inv_capacity);
   if (k_confirm(in) && g->inv[g->items_sel].id != ITEM_NONE) {
     g->action_open = true;
     g->action_sel = 0;
   }
 }
-
 static int build_file_list(const Game *g, int *list) {
   int n = 0;
   int nfiles = file_def_count();
@@ -2597,7 +2892,7 @@ static void update_useitem(Game *g, const Input *in) {
     open_map(g);
     return;
   }
-  grid_nav(&g->use_sel, in);
+  grid_nav(&g->use_sel, in, g->inv_capacity);
   if (!k_confirm(in)) {
     return;
   }
@@ -2905,6 +3200,8 @@ void game_init(Game *g) {
   g->action_sel = 0;
   g->combine_mode = false;
   g->combine_src = 0;
+  g->move_mode = false;
+  g->move_src = -1;
   g->confirm_discard = false;
   g->discard_choice = 1;
   g->examine_t = 0.0f;

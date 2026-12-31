@@ -2403,6 +2403,9 @@ static void draw_callout(const Game *g, const MapView *m) {
     if (fd) {
       name = fd->title;
     }
+  } else if (g->near_kind == NEAR_CONTAINER && g->near_index >= 0 &&
+             g->near_index < CONTAINER_COUNT) {
+    name = g->world.containers[g->near_index].name;
   } else if (g->near_kind == NEAR_PORTAL && g->near_index >= 0 &&
              g->near_index < PORTAL_COUNT) {
     name = g->world.portals[g->near_index].label;
@@ -2582,6 +2585,8 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
+    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+        !w->containers[it->container_id].opened) continue;
     const Room *r = &w->rooms[it->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, it->x);
@@ -2591,6 +2596,23 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       best_d2 = d2;
       const ItemDef *d = item_def(it->item);
       if (d) label = d->name;
+    }
+  }
+  for (int i = 0; i < CONTAINER_COUNT; i++) {
+    const Container *c = &w->containers[i];
+    if (c->opened || c->floor != vf) continue;
+    const Room *r = &w->rooms[c->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float x0 = mv_sx(m, c->x0), y0 = mv_sy(m, c->y0);
+    float x1 = mv_sx(m, c->x1), y1 = mv_sy(m, c->y1);
+    float qx = ir_clampf(g->cursor_x, x0, x1);
+    float qy = ir_clampf(g->cursor_y, y0, y1);
+    float dx = g->cursor_x - qx;
+    float dy = g->cursor_y - qy;
+    float d2 = dx * dx + dy * dy;
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      label = c->name;
     }
   }
   for (int i = 0; i < WORLD_FILE_COUNT; i++) {
@@ -2689,6 +2711,34 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
                   g->cursor_alpha);
 }
 
+static void draw_container_map(const Container *c, const MapView *m,
+                               float a) {
+  if (a <= 0.01f) {
+    return;
+  }
+  float x = mv_sx(m, c->x0);
+  float y = mv_sy(m, c->y0);
+  float w = mv_sx(m, c->x1) - x;
+  float h = mv_sy(m, c->y1) - y;
+  if (w < 1.0f || h < 1.0f) {
+    return;
+  }
+  if (!c->opened) {
+    bool locked = c->required_item != ITEM_NONE;
+    r_rect(x, y, w, h, ir_hex(0x2c3034, 0.96f * a));
+    r_rect_outline(x, y, w, h, 1.5f,
+                   locked ? ir_hex(0xb85848, 0.96f * a)
+                          : ir_hex(0x8c9298, 0.96f * a));
+    float lw = fminf(w * 0.34f, 9.0f);
+    if (lw < 2.0f) lw = 2.0f;
+    r_rect(x + w * 0.5f - lw * 0.5f, y + h - 3.0f, lw, 1.5f,
+           ir_hex(0x8c9298, 0.72f * a));
+  } else {
+    r_rect(x, y, w, h, ir_hex(0x16181a, 0.94f * a));
+    r_rect_outline(x, y, w, h, 1.2f, ir_hex(0x52565a, 0.86f * a));
+  }
+}
+
 static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   MapView m;
   m.z = g->zoom;
@@ -2769,10 +2819,20 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_window_icon(win, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
+  /* Containers */
+  for (int i = 0; i < CONTAINER_COUNT; i++) {
+    const Container *c = &w->containers[i];
+    if (c->floor != vf) continue;
+    const Room *r = &w->rooms[c->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    draw_container_map(c, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
+  }
   /* Items */
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
+    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+        !w->containers[it->container_id].opened) continue;
     const Room *r = &w->rooms[it->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
@@ -2851,7 +2911,7 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
 /* ------------------------------------------------------------------ */
 
 static void draw_action_menu(const Game *g) {
-  int acts[6];
+  int acts[7];
   int n = game_item_actions(&g->inv[g->items_sel], acts);
   if (n <= 0) {
     return;
@@ -2935,7 +2995,13 @@ static void draw_items_screen(const Game *g, float lw, float lh) {
   for (int i = 0; i < INV_SLOTS; i++) {
     SlotState st = (i >= g->inv_capacity) ? SLOT_LOCKED : SLOT_NORMAL;
     if (st != SLOT_LOCKED) {
-      if (g->combine_mode) {
+      if (g->move_mode) {
+        if (i == g->move_src) {
+          st = SLOT_SOURCE;
+        } else if (i == g->items_sel) {
+          st = SLOT_SELECTED;
+        }
+      } else if (g->combine_mode) {
         if (i == g->combine_src) {
           st = SLOT_SOURCE;
         } else if (game_combine_valid(g, g->combine_src, i)) {
@@ -2960,16 +3026,23 @@ static void draw_items_screen(const Game *g, float lw, float lh) {
   if (g->combine_mode && dst->id == ITEM_NONE) {
     dst = &g->inv[g->combine_src];
   }
+  if (g->move_mode && dst->id == ITEM_NONE) {
+    dst = &g->inv[g->move_src];
+  }
   draw_item_desc(g, dst, DESC_X, DESC_Y, DESC_W, 1.0f,
-                 g->examine_t > 0.0f && !g->action_open && !g->combine_mode);
+                 g->examine_t > 0.0f && !g->action_open && !g->combine_mode &&
+                     !g->move_mode);
 
   const char *hint = NULL;
-  if (g->combine_mode) {
+  const char *subhint = NULL;
+  if (g->move_mode) {
+    hint = "Move item.";
+    subhint = "Select destination slot to move or swap.";
+  } else if (g->combine_mode) {
     hint = "Combine items.";
-    r_text_align(F_REG_16, lw * 0.5f, 974.0f, ir_hex(0x9a9c9c, 1.0f),
-                 IR_ALIGN_CENTER, "Select an item to combine with.");
+    subhint = "Select an item to combine with.";
   } else if (g->action_open && !g->confirm_discard) {
-    int acts[6];
+    int acts[7];
     int n = game_item_actions(&g->inv[g->items_sel], acts);
     if (n > 0) {
       int sel = g->action_sel;
@@ -2983,11 +3056,22 @@ static void draw_items_screen(const Game *g, float lw, float lh) {
     r_text_align(F_REG_20, lw * 0.5f, 948.0f, ir_hex(0xe6e6e2, 1.0f),
                  IR_ALIGN_CENTER, hint);
   }
+  if (subhint) {
+    r_text_align(F_REG_16, lw * 0.5f, 974.0f, ir_hex(0x9a9c9c, 1.0f),
+                 IR_ALIGN_CENTER, subhint);
+  }
 
-  static const UiHint hints[] = {
+  static const UiHint hints_normal[] = {
+    { "Enter", "Confirm" }, { "M", "Move" }, { "Esc / Backspace", "Cancel" }
+  };
+  static const UiHint hints_plain[] = {
     { "Enter", "Confirm" }, { "Esc / Backspace", "Cancel" }
   };
-  draw_hints_right(hints, 2, lw - 64.0f, 1044.0f, 1.0f);
+  if (!g->move_mode && !g->combine_mode && !g->action_open) {
+    draw_hints_right(hints_normal, 3, lw - 64.0f, 1044.0f, 1.0f);
+  } else {
+    draw_hints_right(hints_plain, 2, lw - 64.0f, 1044.0f, 1.0f);
+  }
 
   if (g->confirm_discard) {
     r_set_global_alpha(1.0f);

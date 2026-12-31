@@ -288,7 +288,7 @@ static const ItemDef s_item_defs[ITEM_COUNT] = {
     "An ornate golden scepter.\n"
     "Something rattles inside.",
     SHAPE_HEXAGON, 0xd4af37, 0,
-    false, false, true, 0, false, false, false
+    false, false, false, 0, false, false, false
   },
   [ITEM_RED_JEWEL] = {
     "Red Jewel", "Key Item",
@@ -302,7 +302,7 @@ static const ItemDef s_item_defs[ITEM_COUNT] = {
     "A S.T.A.R.S. team badge.\n"
     "It looks like it folds open.",
     SHAPE_HEXAGON, 0x4f8fd6, 0,
-    false, false, true, 0, false, false, false
+    false, false, false, 0, false, false, false
   },
   [ITEM_USB_DONGLE] = {
     "USB Dongle Key", "Key Item",
@@ -425,7 +425,7 @@ static const ItemDef s_item_defs[ITEM_COUNT] = {
     "A small portable safe with a\n"
     "three-letter dial lock.",
     SHAPE_SQUARE, 0x6c757e, 0,
-    false, false, true, 0, false, false, false
+    false, false, false, 0, false, false, false
   },
   [ITEM_SPARE_KEY] = {
     "Spare Key", "Key Item",
@@ -474,6 +474,27 @@ static const ItemDef s_item_defs[ITEM_COUNT] = {
     "A suppressor attachment for\n"
     "the MQ 11 submachine gun.",
     SHAPE_SQUARE, 0x646c74, 0,
+    false, false, false, 0, false, false, false
+  },
+  [ITEM_LOVERS_RELIEF] = {
+    "Lovers Relief", "Key Item",
+    "A relief carving of two lovers.\n"
+    "Something is hidden inside.",
+    SHAPE_HEXAGON, 0xb88a5a, 0,
+    false, false, false, 0, false, false, false
+  },
+  [ITEM_TIN_BOX] = {
+    "Tin Storage Box", "Key Item",
+    "A small tin storage box.\n"
+    "It rattles when shaken.",
+    SHAPE_SQUARE, 0x8c8e90, 0,
+    false, false, false, 0, false, false, false
+  },
+  [ITEM_BOXED_ELEC_PART] = {
+    "Boxed Electronic Part", "Key Item",
+    "A boxed electronic component.\n"
+    "It should power a panel.",
+    SHAPE_SQUARE, 0x7c8a92, 0,
     false, false, false, 0, false, false, false
   },
 };
@@ -678,6 +699,18 @@ static const FileDef s_file_defs[] = {
     "the mechanism should produce a spare electronic part.\n"
     "\n"
     "Do not force the gears."
+  },
+  {
+    "Confiscation Report",
+    "Police Station - Observation Room",
+    "Confiscation report.\n"
+    "\n"
+    "Items seized from the S.T.A.R.S. armory were logged and stored\n"
+    "in the 2F Waiting Room safe.\n"
+    "\n"
+    "The safe combination is: Left 6, Right 2, Left 11.\n"
+    "\n"
+    "Do not disclose the combination to unauthorized personnel."
   },
 };
 
@@ -976,6 +1009,7 @@ static void setup_puzzle(PuzzleSpot *p, int id, PuzzleKind kind,
   p->y = y;
   p->label = label;
   p->code[0] = '\0';
+  p->required_file = -1;
   p->reward1 = ITEM_NONE;
   p->reward2 = ITEM_NONE;
 }
@@ -1671,8 +1705,8 @@ void world_init(World *w) {
     { ITEM_COMBAT_KNIFE, 1, 635.0f, 134.0f, FLOOR_1F, 7 },
     { ITEM_FLAME_ROUNDS, 2, 604.0f, 44.0f, FLOOR_1F, 7 },
     { ITEM_BLUE_HERB, 1, 602.0f, 86.0f, FLOOR_1F, 8 },
-    { ITEM_HG_GUNPOWDER_W, 1, 592.0f, 100.0f, FLOOR_1F, 8 },
-    { ITEM_LC_AMMO, 8, 604.0f, 100.0f, FLOOR_1F, 8 },
+    { ITEM_HG_GUNPOWDER_W, 1, 589.0f, 93.0f, FLOOR_1F, 8 },
+    { ITEM_LC_AMMO, 8, 600.0f, 93.0f, FLOOR_1F, 8 },
     { ITEM_ELECTRICAL_PART, 1, 596.0f, 123.0f, FLOOR_1F, 8 },
     { ITEM_SMG_AMMO, 50, 616.0f, 128.0f, FLOOR_1F, 8 },
     /* B1 Guardroom */
@@ -1704,15 +1738,15 @@ void world_init(World *w) {
     { ITEM_FLASH_GRENADE, 1, 96.0f, 102.0f, FLOOR_1F, 20 },
     { ITEM_WOODEN_BOARDS, 1, 74.0f, 140.0f, FLOOR_1F, 20 },
     { ITEM_ELECTRONIC_GADGET, 1, 58.0f, 120.0f, FLOOR_1F, 20 },
-    { ITEM_LC_AMMO, 5, 144.0f, 66.0f, FLOOR_1F, 21 },
-    { ITEM_GUNPOWDER, 1, 144.0f, 46.0f, FLOOR_1F, 21 },
-    { ITEM_COMBAT_KNIFE, 1, 144.0f, 84.0f, FLOOR_1F, 21 },
-    { ITEM_HIP_POUCH, 1, 172.0f, 46.0f, FLOOR_1F, 21 },
-    { ITEM_FLAME_ROUNDS, 2, 172.0f, 84.0f, FLOOR_1F, 21 },
-    { ITEM_GUNPOWDER, 1, 212.0f, 46.0f, FLOOR_1F, 22 },
-    { ITEM_INK_RIBBON, 3, 220.0f, 46.0f, FLOOR_1F, 22 },
+    { ITEM_LC_AMMO, 5, 146.0f, 65.0f, FLOOR_1F, 21 },
+    { ITEM_GUNPOWDER, 1, 146.0f, 46.0f, FLOOR_1F, 21 },
+    { ITEM_COMBAT_KNIFE, 1, 146.0f, 84.0f, FLOOR_1F, 21 },
+    { ITEM_HIP_POUCH, 1, 170.0f, 46.0f, FLOOR_1F, 21 },
+    { ITEM_FLAME_ROUNDS, 2, 170.0f, 84.0f, FLOOR_1F, 21 },
+    { ITEM_GUNPOWDER, 1, 215.0f, 49.5f, FLOOR_1F, 22 },
+    { ITEM_INK_RIBBON, 3, 215.0f, 71.5f, FLOOR_1F, 22 },
     { ITEM_RED_HERB, 1, 224.0f, 104.0f, FLOOR_1F, 22 },
-    { ITEM_LC_AMMO, 2, 144.0f, 196.0f, FLOOR_1F, 23 },
+    { ITEM_LC_AMMO, 2, 147.0f, 196.0f, FLOOR_1F, 23 },
     { ITEM_GUNPOWDER, 1, 144.0f, 148.0f, FLOOR_1F, 23 },
     { ITEM_JACK_HANDLE, 1, 90.0f, 162.0f, FLOOR_1F, 24 },
     { ITEM_HAND_GRENADE, 1, 78.0f, 162.0f, FLOOR_1F, 24 },
@@ -1721,7 +1755,7 @@ void world_init(World *w) {
     { ITEM_LC_AMMO, 7, 408.0f, 62.0f, FLOOR_1F, 26 },
     { ITEM_INK_RIBBON, 2, 382.0f, 46.0f, FLOOR_1F, 26 },
     { ITEM_PORTABLE_SAFE, 1, 382.0f, 64.0f, FLOOR_1F, 26 },
-    { ITEM_HG_GUNPOWDER_W, 1, 434.0f, 76.0f, FLOOR_1F, 37 },
+    { ITEM_HG_GUNPOWDER_W, 1, 435.0f, 78.0f, FLOOR_1F, 37 },
     { ITEM_GREEN_HERB, 1, 596.0f, -12.0f, FLOOR_1F, 38 },
     { ITEM_GREEN_HERB, 1, 608.0f, -12.0f, FLOOR_1F, 38 },
     /* 2F */
@@ -1735,8 +1769,8 @@ void world_init(World *w) {
     { ITEM_LC_AMMO, 3, 214.0f, 52.0f, FLOOR_2F, 33 },
     { ITEM_RED_HERB, 1, 110.0f, 52.0f, FLOOR_2F, 33 },
     { ITEM_BEJEWELED_BOX, 1, 158.0f, 34.0f, FLOOR_2F, 34 },
-    { ITEM_FLAME_ROUNDS, 2, 158.0f, 14.0f, FLOOR_2F, 34 },
-    { ITEM_GUNPOWDER, 1, 122.0f, 34.0f, FLOOR_2F, 34 },
+    { ITEM_FLAME_ROUNDS, 2, 156.0f, 13.0f, FLOOR_2F, 34 },
+    { ITEM_GUNPOWDER, 1, 113.5f, 31.0f, FLOOR_2F, 34 },
     /* 3F West Stairwell & Corridor */
     { ITEM_LC_AMMO, 4, 186.0f, 52.0f, FLOOR_3F, 35 },
     { ITEM_SPADE_KEY, 1, 35.0f, 152.0f, FLOOR_3F, 36 },
@@ -1748,17 +1782,17 @@ void world_init(World *w) {
     { ITEM_MAP_UPPER, 1, 150.0f, 236.0f, FLOOR_2F, 48 },
     { ITEM_FLAME_ROUNDS, 2, 80.0f, 52.0f, FLOOR_2F, 49 },
     { ITEM_BATTERY, 1, 76.0f, 118.0f, FLOOR_2F, 50 },
-    { ITEM_FIRST_AID, 1, 116.0f, 168.0f, FLOOR_2F, 50 },
+    { ITEM_FIRST_AID, 1, 115.0f, 168.0f, FLOOR_2F, 50 },
     { ITEM_RED_HERB, 1, 78.0f, 160.0f, FLOOR_2F, 50 },
     { ITEM_HG_GUNPOWDER_W, 1, 116.0f, 184.0f, FLOOR_2F, 50 },
     { ITEM_FLASH_GRENADE, 1, 116.0f, 146.0f, FLOOR_2F, 50 },
     { ITEM_FLAME_ROUNDS, 2, 114.0f, 124.0f, FLOOR_2F, 50 },
     { ITEM_LC_AMMO, 6, 104.0f, 118.0f, FLOOR_2F, 50 },
-    { ITEM_MQ11, 24, 98.0f, 78.0f, FLOOR_2F, 51 },
+    { ITEM_MQ11, 24, 99.0f, 77.0f, FLOOR_2F, 51 },
     { ITEM_GUNPOWDER, 1, 100.0f, 214.0f, FLOOR_2F, 52 },
     { ITEM_PORTABLE_SAFE, 1, 78.0f, 204.0f, FLOOR_2F, 52 },
     { ITEM_SMG_AMMO, 50, 462.0f, 56.0f, FLOOR_2F, 54 },
-    { ITEM_HEART_KEY, 1, 406.0f, 168.0f, FLOOR_2F, 55 },
+    { ITEM_LOVERS_RELIEF, 1, 406.0f, 168.0f, FLOOR_2F, 55 },
     { ITEM_INK_RIBBON, 1, 458.0f, 154.0f, FLOOR_2F, 55 },
     { ITEM_GARAGE_CARD, 1, 446.0f, 121.0f, FLOOR_2F, 56 },
     { ITEM_GREEN_HERB, 1, 604.0f, 108.0f, FLOOR_2F, 57 },
@@ -1771,31 +1805,31 @@ void world_init(World *w) {
     { ITEM_LARGE_GEAR, 1, 444.0f, 116.0f, FLOOR_3F, 62 },
     { ITEM_BLUE_HERB, 1, 446.0f, 74.0f, FLOOR_3F, 62 },
     { ITEM_FLAME_ROUNDS, 2, 486.0f, 130.0f, FLOOR_3F, 62 },
-    { ITEM_POWER_PART, 1, 456.0f, 178.0f, FLOOR_3F, 63 },
+    { ITEM_BOXED_ELEC_PART, 1, 456.0f, 178.0f, FLOOR_3F, 63 },
     { ITEM_COMBAT_KNIFE, 1, 484.0f, 162.0f, FLOOR_3F, 63 },
     { ITEM_WOODEN_BOARDS, 1, 516.0f, 36.0f, FLOOR_3F, 64 },
-    { ITEM_LC_AMMO, 4, 508.0f, 62.0f, FLOOR_3F, 64 },
+    { ITEM_LC_AMMO, 4, 510.0f, 62.0f, FLOOR_3F, 64 },
     { ITEM_FLASH_GRENADE, 1, 544.0f, 102.0f, FLOOR_3F, 64 },
     { ITEM_BLUE_HERB, 1, 554.0f, 154.0f, FLOOR_3F, 64 },
     /* B1 Police Station */
-    { ITEM_JMB_HP3, 13, 338.0f, 266.0f, FLOOR_B1, 39 },
+    { ITEM_JMB_HP3, 13, 335.0f, 266.0f, FLOOR_B1, 39 },
     { ITEM_MAP_B1, 1, 334.0f, 98.0f, FLOOR_B1, 40 },
     { ITEM_BLUE_HERB, 1, 354.0f, 148.0f, FLOOR_B1, 40 },
     { ITEM_HG_GUNPOWDER_W, 1, 318.0f, 148.0f, FLOOR_B1, 40 },
-    { ITEM_SHOULDER_STOCK, 1, 336.0f, 152.0f, FLOOR_B1, 40 },
+    { ITEM_SHOULDER_STOCK, 1, 336.0f, 150.0f, FLOOR_B1, 40 },
     { ITEM_BLUE_HERB, 1, 394.0f, 274.0f, FLOOR_B1, 41 },
     { ITEM_FLAME_ROUNDS, 2, 434.0f, 162.0f, FLOOR_B1, 42 },
-    { ITEM_CAR_KEY, 1, 470.0f, 146.0f, FLOOR_B1, 42 },
+    { ITEM_TIN_BOX, 1, 470.0f, 146.0f, FLOOR_B1, 42 },
     { ITEM_RED_HERB, 1, 452.0f, 92.0f, FLOOR_B1, 43 },
-    { ITEM_HG_GUNPOWDER_W, 1, 414.0f, 252.0f, FLOOR_B1, 44 },
-    { ITEM_DIAMOND_KEY, 1, 536.0f, 228.0f, FLOOR_B1, 45 },
-    { ITEM_FLASH_GRENADE, 1, 526.0f, 272.0f, FLOOR_B1, 45 },
-    { ITEM_RED_HERB, 1, 556.0f, 272.0f, FLOOR_B1, 45 },
+    { ITEM_HG_GUNPOWDER_W, 1, 417.0f, 254.0f, FLOOR_B1, 44 },
+    { ITEM_DIAMOND_KEY, 1, 536.0f, 230.0f, FLOOR_B1, 45 },
+    { ITEM_FLASH_GRENADE, 1, 526.0f, 270.0f, FLOOR_B1, 45 },
+    { ITEM_RED_HERB, 1, 556.0f, 270.0f, FLOOR_B1, 45 },
     /* Underground Facility */
     { ITEM_INK_RIBBON, 1, 308.0f, 90.0f, FLOOR_UG_UPPER, 65 },
     { ITEM_FLAME_ROUNDS, 2, 290.0f, 112.0f, FLOOR_UG_UPPER, 65 },
     { ITEM_HAND_GRENADE, 1, 336.0f, 114.0f, FLOOR_UG_MIDDLE, 66 },
-    { ITEM_GUNPOWDER, 1, 186.0f, 152.0f, FLOOR_UG_MIDDLE, 67 },
+    { ITEM_GUNPOWDER, 1, 188.0f, 152.0f, FLOOR_UG_MIDDLE, 67 },
     { ITEM_GREEN_HERB, 1, 194.0f, 174.0f, FLOOR_UG_MIDDLE, 67 },
     { ITEM_GREEN_HERB, 1, 304.0f, 214.0f, FLOOR_UG_LOWER, 68 },
     { ITEM_LC_AMMO, 8, 282.0f, 216.0f, FLOOR_UG_LOWER, 68 },
@@ -1804,15 +1838,114 @@ void world_init(World *w) {
     { ITEM_LC_AMMO, 7, 172.0f, 92.0f, FLOOR_UG_LOWER, 68 },
     { ITEM_HAND_GRENADE, 1, 194.0f, 96.0f, FLOOR_UG_LOWER, 68 },
     { ITEM_GREEN_HERB, 1, 212.0f, 124.0f, FLOOR_UG_LOWER, 68 },
-    { ITEM_INK_RIBBON, 1, 212.0f, 294.0f, FLOOR_UG_MIDDLE, 69 },
-    { ITEM_SUPPRESSOR_MQ11, 1, 408.0f, 82.0f, FLOOR_UG_MIDDLE, 70 },
+    { ITEM_INK_RIBBON, 1, 216.0f, 292.0f, FLOOR_UG_MIDDLE, 69 },
+    { ITEM_SUPPRESSOR_MQ11, 1, 405.0f, 82.0f, FLOOR_UG_MIDDLE, 70 },
     { ITEM_HP_ROUNDS, 5, 408.0f, 110.0f, FLOOR_UG_MIDDLE, 70 },
   };
   for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
     w->items[i] = (WorldItem){ i, item_tbl[i].item, item_tbl[i].count,
                                item_tbl[i].x, item_tbl[i].y,
-                               item_tbl[i].floor, item_tbl[i].room, false };
+                               item_tbl[i].floor, item_tbl[i].room, -1,
+                               false };
   }
+  static const struct {
+    int container;
+    int room;
+    ItemId item;
+  } container_item_map[CONTAINER_COUNT] = {
+    { 0, 8, ITEM_HG_GUNPOWDER_W },
+    { 1, 8, ITEM_LC_AMMO },
+    { 2, 22, ITEM_GUNPOWDER },
+    { 3, 22, ITEM_INK_RIBBON },
+    { 4, 37, ITEM_HG_GUNPOWDER_W },
+    { 5, 21, ITEM_GUNPOWDER },
+    { 6, 21, ITEM_LC_AMMO },
+    { 7, 21, ITEM_COMBAT_KNIFE },
+    { 8, 21, ITEM_HIP_POUCH },
+    { 9, 21, ITEM_FLAME_ROUNDS },
+    { 10, 23, ITEM_LC_AMMO },
+    { 11, 34, ITEM_FLAME_ROUNDS },
+    { 12, 34, ITEM_GUNPOWDER },
+    { 13, 50, ITEM_FIRST_AID },
+    { 14, 51, ITEM_MQ11 },
+    { 15, 64, ITEM_LC_AMMO },
+    { 16, 64, ITEM_FLASH_GRENADE },
+    { 17, 40, ITEM_SHOULDER_STOCK },
+    { 18, 44, ITEM_HG_GUNPOWDER_W },
+    { 19, 45, ITEM_DIAMOND_KEY },
+    { 20, 45, ITEM_FLASH_GRENADE },
+    { 21, 45, ITEM_RED_HERB },
+    { 22, 39, ITEM_JMB_HP3 },
+    { 23, 70, ITEM_SUPPRESSOR_MQ11 },
+    { 24, 67, ITEM_GUNPOWDER },
+    { 25, 69, ITEM_INK_RIBBON },
+  };
+  for (int k = 0; k < CONTAINER_COUNT; k++) {
+    for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+      if (w->items[i].container_id < 0 &&
+          w->items[i].room_id == container_item_map[k].room &&
+          w->items[i].item == container_item_map[k].item) {
+        w->items[i].container_id = k;
+        break;
+      }
+    }
+  }
+
+  static const Container container_tbl[CONTAINER_COUNT] = {
+    { 0, CONT_LOCKER, "Locker", 585.0f, 98.0f, 593.0f, 105.0f,
+      FLOOR_1F, 8, ITEM_NONE, false },
+    { 1, CONT_LOCKER, "Locker", 596.0f, 98.0f, 604.0f, 105.0f,
+      FLOOR_1F, 8, ITEM_NONE, false },
+    { 2, CONT_LOCKER, "Locker", 205.0f, 46.0f, 211.0f, 53.0f,
+      FLOOR_1F, 22, ITEM_NONE, false },
+    { 3, CONT_LOCKER, "Locker", 205.0f, 68.0f, 211.0f, 75.0f,
+      FLOOR_1F, 22, ITEM_NONE, false },
+    { 4, CONT_LOCKER, "Locker", 423.0f, 74.0f, 430.0f, 82.0f,
+      FLOOR_1F, 37, ITEM_NONE, false },
+    { 5, CONT_LOCKER, "Locker 102", 135.0f, 42.0f, 141.0f, 49.0f,
+      FLOOR_1F, 21, ITEM_SPARE_KEY, false },
+    { 6, CONT_LOCKER, "Locker 109", 135.0f, 61.0f, 141.0f, 68.0f,
+      FLOOR_1F, 21, ITEM_NONE, false },
+    { 7, CONT_LOCKER, "Locker 103", 135.0f, 80.0f, 141.0f, 87.0f,
+      FLOOR_1F, 21, ITEM_SPARE_KEY, false },
+    { 8, CONT_LOCKER, "Locker 203", 175.0f, 42.0f, 181.0f, 49.0f,
+      FLOOR_1F, 21, ITEM_SPARE_KEY, false },
+    { 9, CONT_LOCKER, "Locker 208", 175.0f, 80.0f, 181.0f, 87.0f,
+      FLOOR_1F, 21, ITEM_SPARE_KEY, false },
+    { 10, CONT_LOCKER, "Locker", 135.0f, 192.0f, 142.0f, 200.0f,
+      FLOOR_1F, 23, ITEM_NONE, false },
+    { 11, CONT_LOCKER, "Locker", 161.0f, 7.0f, 167.0f, 15.0f,
+      FLOOR_2F, 34, ITEM_NONE, false },
+    { 12, CONT_LOCKER, "Locker", 110.0f, 35.0f, 117.0f, 41.0f,
+      FLOOR_2F, 34, ITEM_NONE, false },
+    { 13, CONT_BAG, "First Aid Bag", 120.0f, 164.0f, 125.0f, 172.0f,
+      FLOOR_2F, 50, ITEM_NONE, false },
+    { 14, CONT_LOCKER, "Weapons Locker", 94.0f, 63.0f, 104.0f, 71.0f,
+      FLOOR_2F, 51, ITEM_NONE, false },
+    { 15, CONT_LOCKER, "Locker", 499.0f, 58.0f, 505.0f, 66.0f,
+      FLOOR_3F, 64, ITEM_NONE, false },
+    { 16, CONT_LOCKER, "Locker", 540.0f, 107.0f, 548.0f, 113.0f,
+      FLOOR_3F, 64, ITEM_NONE, false },
+    { 17, CONT_LOCKER, "Locker", 332.0f, 155.0f, 340.0f, 161.0f,
+      FLOOR_B1, 40, ITEM_NONE, false },
+    { 18, CONT_BASKET, "Basket Stack", 405.0f, 250.0f, 412.0f, 258.0f,
+      FLOOR_B1, 44, ITEM_NONE, false },
+    { 19, CONT_BODY_LOCKER, "Body Locker", 532.0f, 217.0f, 540.0f, 224.0f,
+      FLOOR_B1, 45, ITEM_NONE, false },
+    { 20, CONT_BODY_LOCKER, "Body Locker", 522.0f, 276.0f, 530.0f, 283.0f,
+      FLOOR_B1, 45, ITEM_NONE, false },
+    { 21, CONT_BODY_LOCKER, "Body Locker", 552.0f, 276.0f, 560.0f, 283.0f,
+      FLOOR_B1, 45, ITEM_NONE, false },
+    { 22, CONT_TRUNK, "Police Car Trunk", 342.0f, 260.0f, 358.0f, 272.0f,
+      FLOOR_B1, 39, ITEM_CAR_KEY, false },
+    { 23, CONT_CABINET, "Locked Cabinet", 411.0f, 78.0f, 417.0f, 86.0f,
+      FLOOR_UG_MIDDLE, 70, ITEM_USB_DONGLE, false },
+    { 24, CONT_LOCKER, "Locker", 177.0f, 148.0f, 183.0f, 156.0f,
+      FLOOR_UG_MIDDLE, 67, ITEM_NONE, false },
+    { 25, CONT_LOCKER, "Locker", 205.0f, 296.0f, 212.0f, 304.0f,
+      FLOOR_UG_MIDDLE, 69, ITEM_NONE, false },
+  };
+  memcpy(w->containers, container_tbl, sizeof(container_tbl));
 
   /* Facilities */
   w->facilities[0] = (Facility){ FAC_ITEMBOX, 618.0f, 74.0f, FLOOR_1F, 8 };
@@ -1854,6 +1987,7 @@ void world_init(World *w) {
     { 12, 466.0f, 146.0f, FLOOR_B1, 42 },
     { 13, 228.0f, 270.0f, FLOOR_UG_MIDDLE, 69 },
     { 14, 206.0f, 234.0f, FLOOR_3F, 60 },
+    { 15, 408.0f, 80.0f, FLOOR_1F, 25 },
   };
   for (int i = 0; i < WORLD_FILE_COUNT; i++) {
     w->world_files[i] = (WorldFile){ file_tbl[i].file_id, file_tbl[i].x,
@@ -2155,7 +2289,7 @@ void world_init(World *w) {
                96.0f, "Water Valve");
   setup_puzzle(&w->puzzles[21], 21, PUZ_CLOCK, FLOOR_3F, 60, 198.0f, 212.0f,
                "Clock Mechanism");
-  w->puzzles[21].reward1 = ITEM_POWER_PART;
+  w->puzzles[21].reward1 = ITEM_BOXED_ELEC_PART;
   w->puzzles[21].reward1_count = 1;
   setup_puzzle(&w->puzzles[22], 22, PUZ_POWER_PANEL, FLOOR_2F, 55, 430.0f,
                140.0f, "Power Panel");
@@ -2167,6 +2301,16 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[25], 25, PUZ_INFO, FLOOR_UG_LOWER, 68, 200.0f,
                90.0f, "Machinery Console");
   w->puzzles[25].info_msg = "The machinery has gone quiet.";
+
+  w->puzzles[0].required_file = 8;
+  w->puzzles[1].required_file = 8;
+  w->puzzles[2].required_file = 5;
+  w->puzzles[3].required_file = 12;
+  w->puzzles[4].required_file = 10;
+  w->puzzles[5].required_file = 15;
+  w->puzzles[8].required_file = 3;
+  w->puzzles[14].required_file = 3;
+  w->puzzles[15].required_file = 3;
 
   for (int i = 0; i < ROOM_COUNT; i++) {
     w->rooms[i].search_mix =
@@ -2257,6 +2401,16 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
     if (w->extra_walls[i].floor == floor) {
       out[n++] = w->extra_walls[i].seg;
     }
+  }
+  for (int i = 0; i < CONTAINER_COUNT && n + 4 <= max_walls; i++) {
+    const Container *c = &w->containers[i];
+    if (c->floor != floor) {
+      continue;
+    }
+    out[n++] = (WallSeg){ c->x0, c->y0, c->x1, c->y0, 0 };
+    out[n++] = (WallSeg){ c->x1, c->y0, c->x1, c->y1, 0 };
+    out[n++] = (WallSeg){ c->x0, c->y1, c->x1, c->y1, 0 };
+    out[n++] = (WallSeg){ c->x0, c->y0, c->x0, c->y1, 0 };
   }
   /* Stair outer rail/wall & closed-end cap collision per floor. */
   static const WallSeg stair_collision_1f[] = {

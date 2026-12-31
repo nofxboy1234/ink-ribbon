@@ -53,7 +53,8 @@ typedef enum NearKind {
   NEAR_DOOR,
   NEAR_WINDOW,
   NEAR_PUZZLE,
-  NEAR_PORTAL
+  NEAR_PORTAL,
+  NEAR_CONTAINER
 } NearKind;
 
 typedef enum ItemAction {
@@ -62,7 +63,8 @@ typedef enum ItemAction {
   ACT_UNEQUIP,
   ACT_EXAMINE,
   ACT_COMBINE,
-  ACT_DISCARD
+  ACT_DISCARD,
+  ACT_MOVE
 } ItemAction;
 
 typedef struct ItemStack {
@@ -142,6 +144,8 @@ typedef struct Game {
   int action_sel;
   bool combine_mode;
   int combine_src;
+  bool move_mode;
+  int move_src;
   bool confirm_discard;
   int discard_choice; /* 0 = Yes, 1 = No */
   float examine_t;
@@ -188,7 +192,7 @@ void game_init(Game *g);
 void game_update(Game *g, const Input *in, float dt);
 void game_set_zoom(Game *g, float zoom);
 
-int game_item_actions(const ItemStack *st, int actions[6]);
+int game_item_actions(const ItemStack *st, int actions[7]);
 bool game_item_discardable(const ItemStack *st);
 const char *game_action_name(int action);
 const char *game_action_hint(int action);

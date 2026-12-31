@@ -8,7 +8,8 @@
 #define DOOR_COUNT 76
 #define WORLD_ITEM_COUNT 137
 #define FACILITY_COUNT 11
-#define WORLD_FILE_COUNT 14
+#define WORLD_FILE_COUNT 15
+#define CONTAINER_COUNT 26
 #define STAIR_COUNT 28
 #define STAIR_LINK_COUNT 24
 #define PORTAL_COUNT 16
@@ -143,6 +144,9 @@ typedef enum ItemId {
   ITEM_GUNPOWDER_LARGE,
   ITEM_HP_ROUNDS,
   ITEM_SUPPRESSOR_MQ11,
+  ITEM_LOVERS_RELIEF,
+  ITEM_TIN_BOX,
+  ITEM_BOXED_ELEC_PART,
   ITEM_COUNT
 } ItemId;
 
@@ -243,6 +247,26 @@ typedef struct Door {
   bool passable;
 } Door;
 
+typedef enum ContainerKind {
+  CONT_LOCKER = 0,
+  CONT_BODY_LOCKER,
+  CONT_CABINET,
+  CONT_TRUNK,
+  CONT_BAG,
+  CONT_BASKET
+} ContainerKind;
+
+typedef struct Container {
+  int id;
+  ContainerKind kind;
+  const char *name;
+  float x0, y0, x1, y1;
+  FloorId floor;
+  int room_id;
+  ItemId required_item;
+  bool opened;
+} Container;
+
 typedef struct WorldItem {
   int id;
   ItemId item;
@@ -250,6 +274,7 @@ typedef struct WorldItem {
   float x, y;
   FloorId floor;
   int room_id;
+  int container_id;
   bool collected;
 } WorldItem;
 
@@ -328,6 +353,7 @@ typedef struct PuzzleSpot {
   FloorId floor;
   int room_id;
   const char *label;
+  int required_file;
   char code[4];
   int steps[3];
   bool solved;
@@ -364,6 +390,7 @@ typedef struct World {
   Room rooms[ROOM_COUNT];
   Door doors[DOOR_COUNT];
   WorldItem items[WORLD_ITEM_COUNT];
+  Container containers[CONTAINER_COUNT];
   Facility facilities[FACILITY_COUNT];
   WorldFile world_files[WORLD_FILE_COUNT];
   StairGraphic stairs[STAIR_COUNT];
