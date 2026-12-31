@@ -790,6 +790,9 @@ static void open_item_box(Game *g) {
 /* ------------------------------------------------------------------ */
 
 static void update_doors(Game *g) {
+  if (g->bookcase_moved && g->world.doors[62].state != DOOR_UNLOCKED) {
+    g->world.doors[62].state = DOOR_UNLOCKED;
+  }
   for (int i = 0; i < DOOR_COUNT; i++) {
     Door *d = &g->world.doors[i];
     if (d->state == DOOR_UNKNOWN && d->reveal_radius > 0.0f &&
@@ -1006,6 +1009,8 @@ static void compute_near(Game *g) {
         act = "Electronic Door";
       } else if (d->required_item == ITEM_CUTTING_TOOL) {
         act = "Chained Door";
+      } else if (d->id == 62) {
+        act = "Broken Walkway";
       }
       snprintf(g->near_action, sizeof(g->near_action), "%s", act);
     }
@@ -1526,6 +1531,10 @@ static void do_map_interact(Game *g) {
       return;
     }
     if (d->state != DOOR_LOCKED) {
+      return;
+    }
+    if (d->id == 62) {
+      game_toast(g, "The walkway is broken. Move the bookcases in 2F Library.");
       return;
     }
     if (d->mark == DMARK_SHUTTER) {

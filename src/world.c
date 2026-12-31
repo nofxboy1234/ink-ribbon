@@ -1264,6 +1264,7 @@ void world_init(World *w) {
   add_rect(&w->rooms[59], 126, 86, 152, 196);
   add_rect(&w->rooms[59], 196, 86, 226, 196);
   add_rect(&w->rooms[59], 126, 176, 226, 196);
+  add_rect(&w->rooms[59], 152, 118, 196, 134);
   add_rect(&w->rooms[60], 126, 196, 226, 244);
   add_rect(&w->rooms[61], 226, 62, 250, 255);
   add_rect(&w->rooms[61], 250, 232, 372, 255);
@@ -1616,25 +1617,25 @@ void world_init(World *w) {
   w->doors[60].mark = DMARK_HAZARD;
   set_door_gap(&w->doors[60], true, 136.0f, 76.0f, 96.0f);
 
-  setup_door(&w->doors[61], 61, "3F West Storage / Library Door", 126.0f,
-             186.0f, false, 12.0f, FLOOR_3F, 58, 59, 18.0f, true,
+  setup_door(&w->doors[61], 61, "3F West Storage / Library Door",
+             126.0f, 122.0f, false, 12.0f, FLOOR_3F, 58, 59, 18.0f, true,
              ITEM_NONE);
-  set_door_gap(&w->doors[61], false, 126.0f, 180.0f, 192.0f);
+  set_door_gap(&w->doors[61], false, 126.0f, 116.0f, 128.0f);
 
-  setup_door(&w->doors[62], 62, "3F Library / Main Hall Bridge", 226.0f,
-             156.0f, false, 12.0f, FLOOR_3F, 59, 61, 18.0f, false,
+  setup_door(&w->doors[62], 62, "3F Library / Main Hall Bridge",
+             226.0f, 88.0f, false, 12.0f, FLOOR_3F, 59, 61, 18.0f, false,
              ITEM_NONE);
-  set_door_gap(&w->doors[62], false, 226.0f, 150.0f, 162.0f);
+  set_door_gap(&w->doors[62], false, 226.0f, 82.0f, 94.0f);
 
   setup_door(&w->doors[63], 63, "3F Clock Tower Door", 226.0f, 220.0f,
              false, 12.0f, FLOOR_3F, 61, 60, 18.0f, true, ITEM_NONE);
   set_door_gap(&w->doors[63], false, 226.0f, 214.0f, 226.0f);
 
-  setup_door(&w->doors[64], 64, "3F East Storage / Main Hall Door", 393.0f,
-             108.0f, false, 12.0f, FLOOR_3F, 62, 61, 18.0f, false,
+  setup_door(&w->doors[64], 64, "3F East Storage / Main Hall Door",
+             393.0f, 76.0f, false, 12.0f, FLOOR_3F, 62, 61, 18.0f, false,
              ITEM_NONE);
   w->doors[64].mark = DMARK_ONEWAY_BAR;
-  set_door_gap(&w->doors[64], false, 393.0f, 102.0f, 114.0f);
+  set_door_gap(&w->doors[64], false, 393.0f, 70.0f, 82.0f);
 
   setup_door(&w->doors[65], 65, "3F East Storage Heart Door", 466.0f,
              142.0f, true, 12.0f, FLOOR_3F, 62, 63, 18.0f, false,
@@ -1773,7 +1774,7 @@ void world_init(World *w) {
     { ITEM_GUNPOWDER, 1, 113.5f, 31.0f, FLOOR_2F, 34 },
     /* 3F West Stairwell & Corridor */
     { ITEM_LC_AMMO, 4, 186.0f, 52.0f, FLOOR_3F, 35 },
-    { ITEM_SPADE_KEY, 1, 35.0f, 152.0f, FLOOR_3F, 36 },
+    { ITEM_SPADE_KEY, 1, 138.0f, 18.0f, FLOOR_3F, 35 },
     { ITEM_GUNPOWDER_LARGE, 1, 35.0f, 174.0f, FLOOR_3F, 36 },
     /* 2F West & Chief's Wing & Roof */
     { ITEM_RED_BOOK, 1, 214.0f, 146.0f, FLOOR_2F, 47 },

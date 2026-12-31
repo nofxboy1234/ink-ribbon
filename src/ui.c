@@ -2409,6 +2409,8 @@ static void draw_callout(const Game *g, const MapView *m) {
   } else if (g->near_kind == NEAR_PORTAL && g->near_index >= 0 &&
              g->near_index < PORTAL_COUNT) {
     name = g->world.portals[g->near_index].label;
+  } else if (g->near_kind == NEAR_DOOR && g->near_index == 62) {
+    name = "Broken Walkway";
   }
   if (name) {
     const float bh = 26.0f;
@@ -2558,6 +2560,7 @@ static void draw_cursor_reticle(const Game *g, float lw, float lh) {
 }
 
 static const char *door_hover_label(const Door *d) {
+  if (d->id == 62 && d->state != DOOR_UNLOCKED) return "Broken Walkway (2F Library)";
   if (d->mark == DMARK_SHUTTER) return "Shutter";
   if (d->mark == DMARK_VAULT) return "Vault Window";
   if (d->mark == DMARK_ONEWAY_BAR) return "Barred Door";
