@@ -2242,7 +2242,7 @@ static void update_map(Game *g, const Input *in, float dt) {
   }
 
   if (g->player_floor == FLOOR_B1 && g->current_room == 39 &&
-      g->garage_gate_open && g->py <= 156.0f && !g->game_completed) {
+      g->garage_gate_open && g->py <= 106.0f && !g->game_completed) {
     g->game_completed = true;
     g->screen = SCR_COMPLETE;
     g->active_tab = -1;

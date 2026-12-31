@@ -1516,17 +1516,31 @@ static void draw_extra_wall_bevels(const Game *g, const MapView *m) {
   }
 }
 
-static void draw_wall_line(float x0, float y0, float x1, float y1, float th,
-                           IrColor main, IrColor drop, bool caps) {
+static void draw_wall_drop(float x0, float y0, float x1, float y1, float th,
+                           IrColor drop) {
   r_line(x0, y0 + 0.8f, x1, y1 + 0.8f, th + 1.0f, drop);
+}
+
+static void draw_wall_main(float x0, float y0, float x1, float y1, float th,
+                           IrColor main, bool caps) {
   r_line(x0, y0, x1, y1, th, main);
   if (caps) {
-    r_circle(x0, y0, th * 0.5f, main);
-    r_circle(x1, y1, th * 0.5f, main);
+    r_rect(x0 - th * 0.5f, y0 - th * 0.5f, th, th, main);
+    r_rect(x1 - th * 0.5f, y1 - th * 0.5f, th, th, main);
   }
 }
 
-static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
+static void draw_wall_segment(float x0, float y0, float x1, float y1, float th,
+                              IrColor main, IrColor drop, bool main_pass) {
+  if (main_pass) {
+    draw_wall_main(x0, y0, x1, y1, th, main, true);
+  } else {
+    draw_wall_drop(x0, y0, x1, y1, th, drop);
+  }
+}
+
+static void draw_room_walls(const Game *g, const Room *r, const MapView *m,
+                            bool main_pass) {
   float normal_a = r->revealed
                        ? ir_smoothstep(0.0f, 1.0f, r->reveal) : 0.0f;
   float outline_a = r->outlined ? 0.85f * room_outline_fade(r) : 0.0f;
@@ -1560,12 +1574,14 @@ static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
             continue;
           }
           if (gp.a0 > ay) {
-            draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
-                           mv_sy(m, ir_minf(by, gp.a0)), th, main, drop, true);
+            draw_wall_segment(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
+                              mv_sy(m, ir_minf(by, gp.a0)), th, main, drop,
+                              main_pass);
           }
           if (gp.a1 < by) {
-            draw_wall_line(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
-                           mv_sx(m, ax), mv_sy(m, by), th, main, drop, true);
+            draw_wall_segment(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
+                              mv_sx(m, ax), mv_sy(m, by), th, main, drop,
+                              main_pass);
           }
           split = true;
           break;
@@ -1575,13 +1591,14 @@ static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
             continue;
           }
           if (gp.a0 > ax) {
-            draw_wall_line(mv_sx(m, ax), mv_sy(m, ay),
-                           mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
-                           th, main, drop, true);
+            draw_wall_segment(mv_sx(m, ax), mv_sy(m, ay),
+                              mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
+                              th, main, drop, main_pass);
           }
           if (gp.a1 < bx) {
-            draw_wall_line(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
-                           mv_sx(m, bx), mv_sy(m, ay), th, main, drop, true);
+            draw_wall_segment(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
+                              mv_sx(m, bx), mv_sy(m, ay), th, main, drop,
+                              main_pass);
           }
           split = true;
           break;
@@ -1590,21 +1607,25 @@ static void draw_room_walls(const Game *g, const Room *r, const MapView *m) {
       if (split) {
         continue;
       }
-      draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, bx), mv_sy(m, by),
-                     th, main, drop, true);
+      draw_wall_segment(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, bx),
+                        mv_sy(m, by), th, main, drop, main_pass);
     }
     for (int i = 0; i < r->narcs; i++) {
       const ArcSeg *arc = &r->arcs[i];
       float cx = mv_sx(m, arc->cx);
       float cy = mv_sy(m, arc->cy);
       float rad = arc->r * m->z;
-      r_arc(cx, cy + 0.8f, rad, arc->a0, arc->a1, th + 1.0f, drop, true);
-      r_arc(cx, cy, rad, arc->a0, arc->a1, th, main, true);
+      if (main_pass) {
+        r_arc(cx, cy, rad, arc->a0, arc->a1, th, main, true);
+      } else {
+        r_arc(cx, cy + 0.8f, rad, arc->a0, arc->a1, th + 1.0f, drop, true);
+      }
     }
   }
 }
 
-static void draw_extra_walls(const Game *g, const World *w, const MapView *m) {
+static void draw_extra_walls(const Game *g, const World *w, const MapView *m,
+                             bool main_pass) {
   for (int i = 0; i < EXTRA_WALL_COUNT; i++) {
     const ExtraWall *ew = &w->extra_walls[i];
     if (ew->floor != g->view_floor) continue;
@@ -1633,12 +1654,14 @@ static void draw_extra_walls(const Game *g, const World *w, const MapView *m) {
           continue;
         }
         if (gp.a0 > ay) {
-          draw_wall_line(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
-                         mv_sy(m, ir_minf(by, gp.a0)), wth, main, drop, true);
+          draw_wall_segment(mv_sx(m, ax), mv_sy(m, ay), mv_sx(m, ax),
+                            mv_sy(m, ir_minf(by, gp.a0)), wth, main, drop,
+                            main_pass);
         }
         if (gp.a1 < by) {
-          draw_wall_line(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
-                         mv_sx(m, ax), mv_sy(m, by), wth, main, drop, true);
+          draw_wall_segment(mv_sx(m, ax), mv_sy(m, ir_maxf(ay, gp.a1)),
+                            mv_sx(m, ax), mv_sy(m, by), wth, main, drop,
+                            main_pass);
         }
         split = true;
         break;
@@ -1648,22 +1671,23 @@ static void draw_extra_walls(const Game *g, const World *w, const MapView *m) {
           continue;
         }
         if (gp.a0 > ax) {
-          draw_wall_line(mv_sx(m, ax), mv_sy(m, ay),
-                         mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
-                         wth, main, drop, true);
+          draw_wall_segment(mv_sx(m, ax), mv_sy(m, ay),
+                            mv_sx(m, ir_minf(bx, gp.a0)), mv_sy(m, ay),
+                            wth, main, drop, main_pass);
         }
         if (gp.a1 < bx) {
-          draw_wall_line(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
-                         mv_sx(m, bx), mv_sy(m, ay), wth, main, drop, true);
+          draw_wall_segment(mv_sx(m, ir_maxf(ax, gp.a1)), mv_sy(m, ay),
+                            mv_sx(m, bx), mv_sy(m, ay), wth, main, drop,
+                            main_pass);
         }
         split = true;
         break;
       }
     }
     if (!split) {
-      draw_wall_line(mv_sx(m, ew->seg.x0), mv_sy(m, ew->seg.y0),
-                     mv_sx(m, ew->seg.x1), mv_sy(m, ew->seg.y1), wth, main,
-                     drop, true);
+      draw_wall_segment(mv_sx(m, ew->seg.x0), mv_sy(m, ew->seg.y0),
+                        mv_sx(m, ew->seg.x1), mv_sy(m, ew->seg.y1), wth, main,
+                        drop, main_pass);
     }
   }
 }
@@ -1688,9 +1712,9 @@ static void draw_map_edge_fades(const Game *g, const MapView *m) {
     const Room *r11 = &w->rooms[11];
     if (r11->revealed && r11->reveal > 0.001f) {
       float a = ir_smoothstep(0.0f, 1.0f, r11->reveal);
-      float y0 = mv_sy(m, 21.0f) - 4.0f;
-      float y1 = mv_sy(m, 36.0f) + 4.0f;
-      float x0 = mv_sx(m, 630.0f), x1 = mv_sx(m, 640.0f);
+      float y0 = mv_sy(m, 22.0f) - 4.0f;
+      float y1 = mv_sy(m, 38.0f) + 4.0f;
+      float x0 = mv_sx(m, 614.0f), x1 = mv_sx(m, 626.0f);
       r_rect_grad_h(x0, y0, x1 - x0, y1 - y0,
                     ir_hex(dark, 0.0f), ir_hex(dark, 0.95f * a));
     }
@@ -1776,9 +1800,9 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
   }
   float bar_w = ir_clampf(1.45f * m->z, 1.4f, 7.0f);
   float rail_w = ir_clampf(0.55f * m->z, 1.6f, 3.2f);
-  /* Upper horizontal run: x 598..631, y 214..229 (fade right -> left). */
+  /* Upper horizontal run: x 598..631, y 218..233 (fade right -> left). */
   float hx0 = mv_sx(m, 598.0f), hx1 = mv_sx(m, 631.0f);
-  float hy0 = mv_sy(m, 214.0f), hy1 = mv_sy(m, 229.0f);
+  float hy0 = mv_sy(m, 218.0f), hy1 = mv_sy(m, 233.0f);
   IrColor rail_l = ir_hex(0x7c807c, 0.05f * 0.80f * alpha);
   IrColor rail_r = ir_hex(0x7c807c, 0.92f * 0.80f * alpha);
   r_rect_grad_h(hx0, hy0 - rail_w * 0.5f, hx1 - hx0, rail_w, rail_l, rail_r);
@@ -1790,18 +1814,18 @@ static void draw_fire_escape_stairs(const MapView *m, float alpha) {
     float px = mv_sx(m, wx);
     r_rect(px - bar_w * 0.5f, hy0, bar_w, hy1 - hy0, ir_hex(0x7c807c, a));
   }
-  /* Crisp open landing: x 631..645, y 214..229. */
-  float lx = mv_sx(m, 631.0f), ly = mv_sy(m, 214.0f);
-  float lw = mv_sx(m, 645.0f) - lx, lh = mv_sy(m, 229.0f) - ly;
+  /* Crisp open landing: x 631..645, y 218..233. */
+  float lx = mv_sx(m, 631.0f), ly = mv_sy(m, 218.0f);
+  float lw = mv_sx(m, 645.0f) - lx, lh = mv_sy(m, 233.0f) - ly;
   r_rect_outline(lx, ly, lw, lh, rail_w, ir_hex(0x8a8f8b, 0.86f * alpha));
-  /* Lower vertical run: x 631..645, y 229..244. */
+  /* Lower vertical run: x 631..645, y 233..248. */
   float vx0 = mv_sx(m, 631.0f), vx1 = mv_sx(m, 645.0f);
-  float vy0 = mv_sy(m, 229.0f), vy1 = mv_sy(m, 244.0f);
+  float vy0 = mv_sy(m, 233.0f), vy1 = mv_sy(m, 248.0f);
   IrColor rail = ir_hex(0x8a8f8b, 0.86f * alpha);
   r_rect(vx0 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
   r_rect(vx1 - rail_w * 0.5f, vy0, rail_w, vy1 - vy0, rail);
   for (int i = 0; i < 7; i++) {
-    float wy = 231.0f + (float)i * 2.0f;
+    float wy = 235.0f + (float)i * 2.0f;
     float py = mv_sy(m, wy);
     r_rect(vx0, py - bar_w * 0.5f, vx1 - vx0, bar_w,
            ir_hex(0x7c807c, 0.86f * alpha));
@@ -1818,6 +1842,9 @@ static void draw_hazard_strip_vertical(float x, float y0, float y1, float th,
                                        float a);
 
 static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
+  if (d->width <= 0.1f) {
+    return;
+  }
   if (d->floor != g->view_floor) {
     return;
   }
@@ -2806,9 +2833,15 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   for (int i = 0; i < ROOM_COUNT; i++) {
     const Room *r = &w->rooms[i];
     if (r->floor != vf) continue;
-    draw_room_walls(g, r, &m);
+    draw_room_walls(g, r, &m, false);
   }
-  draw_extra_walls(g, w, &m);
+  draw_extra_walls(g, w, &m, false);
+  for (int i = 0; i < ROOM_COUNT; i++) {
+    const Room *r = &w->rooms[i];
+    if (r->floor != vf) continue;
+    draw_room_walls(g, r, &m, true);
+  }
+  draw_extra_walls(g, w, &m, true);
   draw_map_edge_fades(g, &m);
   for (int i = 0; i < DOOR_COUNT; i++) {
     draw_map_door(g, &m, &w->doors[i]);
