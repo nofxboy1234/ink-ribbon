@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define ROOM_COUNT 71
-#define DOOR_COUNT 76
+#define DOOR_COUNT 75
 #define WORLD_ITEM_COUNT 137
 #define FACILITY_COUNT 11
 #define WORLD_FILE_COUNT 15
@@ -13,7 +13,7 @@
 #define STAIR_COUNT 28
 #define STAIR_LINK_COUNT 24
 #define PORTAL_COUNT 16
-#define EXTRA_WALL_COUNT 107
+#define EXTRA_WALL_COUNT 105
 #define WINDOW_COUNT 7
 #define PUZZLE_COUNT 26
 

@@ -1242,9 +1242,10 @@ void world_init(World *w) {
   add_rect(&w->rooms[48], 126, 196, 196, 244);
   add_rect(&w->rooms[49], 46, 42, 96, 62);
   add_rect(&w->rooms[49], 46, 62, 68, 244);
+  add_rect(&w->rooms[49], 68, 62, 84, 108);
   add_rect(&w->rooms[49], 68, 224, 126, 244);
   add_rect(&w->rooms[50], 68, 108, 126, 196);
-  add_rect(&w->rooms[51], 68, 62, 126, 108);
+  add_rect(&w->rooms[51], 84, 62, 126, 108);
   add_rect(&w->rooms[52], 68, 196, 126, 224);
   add_rect(&w->rooms[53], 306, 8, 393, 38);
   add_rect(&w->rooms[53], 393, 8, 418, 132);
@@ -1259,16 +1260,17 @@ void world_init(World *w) {
   add_rect(&w->rooms[57], 587, 152, 616, 186);
 
   /* 3F new rooms */
-  add_rect(&w->rooms[58], 46, 62, 126, 196);
-  add_rect(&w->rooms[59], 126, 62, 226, 86);
-  add_rect(&w->rooms[59], 126, 86, 152, 196);
-  add_rect(&w->rooms[59], 196, 86, 226, 196);
+  add_rect(&w->rooms[58], 46, 42, 76, 62);
+  add_rect(&w->rooms[58], 46, 62, 126, 216);
+  add_rect(&w->rooms[59], 126, 62, 226, 80);
+  add_rect(&w->rooms[59], 126, 80, 146, 196);
+  add_rect(&w->rooms[59], 204, 80, 226, 196);
   add_rect(&w->rooms[59], 126, 176, 226, 196);
-  add_rect(&w->rooms[59], 152, 118, 196, 134);
+  add_rect(&w->rooms[59], 146, 116, 204, 130);
   add_rect(&w->rooms[60], 126, 196, 226, 244);
-  add_rect(&w->rooms[61], 226, 62, 250, 255);
+  add_rect(&w->rooms[61], 226, 38, 250, 255);
   add_rect(&w->rooms[61], 250, 232, 372, 255);
-  add_rect(&w->rooms[61], 372, 62, 393, 255);
+  add_rect(&w->rooms[61], 372, 38, 393, 255);
   add_rect(&w->rooms[62], 393, 62, 498, 142);
   add_rect(&w->rooms[63], 444, 142, 498, 192);
   add_rect(&w->rooms[64], 498, 20, 572, 114);
@@ -1483,9 +1485,9 @@ void world_init(World *w) {
              false, 10.5f, FLOOR_3F, 35, 36, 18.0f, true, ITEM_NONE);
   set_door_gap(&w->doors[30], false, 118.0f, 10.0f, 22.0f);
 
-  setup_door(&w->doors[31], 31, "3F West Storage Room Door", 46.0f, 76.0f,
+  setup_door(&w->doors[31], 31, "3F West Storage Room Door", 46.0f, 52.0f,
              false, 10.5f, FLOOR_3F, 36, 58, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[31], false, 46.0f, 70.0f, 82.0f);
+  set_door_gap(&w->doors[31], false, 46.0f, 46.0f, 58.0f);
 
   /* New doors 32..68 */
   setup_door(&w->doors[32], 32, "1F East North Shutter", 525.0f, 87.0f, true,
@@ -1551,9 +1553,10 @@ void world_init(World *w) {
              false, 12.0f, FLOOR_B1, 41, 46, 18.0f, true, ITEM_NONE);
   set_door_gap(&w->doors[45], false, 515.0f, 154.0f, 166.0f);
 
-  setup_door(&w->doors[46], 46, "Library North Door", 176.0f, 62.0f, true,
-             12.0f, FLOOR_2F, 33, 47, 18.0f, true, ITEM_NONE);
-  set_door_gap(&w->doors[46], true, 62.0f, 170.0f, 182.0f);
+  setup_door(&w->doors[46], 46, "Workers' Storage Door", 386.0f, 94.0f,
+             false, 10.5f, FLOOR_UG_MIDDLE, 66, 70, 18.0f, true,
+             ITEM_NONE);
+  set_door_gap(&w->doors[46], false, 386.0f, 88.0f, 100.0f);
 
   setup_door(&w->doors[47], 47, "Library / Lounge Door", 156.0f, 196.0f,
              true, 12.0f, FLOOR_2F, 47, 48, 18.0f, true, ITEM_NONE);
@@ -1612,10 +1615,10 @@ void world_init(World *w) {
              true, 12.0f, FLOOR_2F, 57, 28, 18.0f, true, ITEM_NONE);
   set_door_gap(&w->doors[59], true, 186.0f, 596.0f, 608.0f);
 
-  setup_door(&w->doors[60], 60, "West Storage C4 Barricade", 86.0f, 136.0f,
+  setup_door(&w->doors[60], 60, "West Storage C4 Barricade", 86.0f, 166.0f,
              true, 20.0f, FLOOR_3F, 58, 58, 18.0f, false, ITEM_NONE);
   w->doors[60].mark = DMARK_HAZARD;
-  set_door_gap(&w->doors[60], true, 136.0f, 76.0f, 96.0f);
+  set_door_gap(&w->doors[60], true, 166.0f, 76.0f, 96.0f);
 
   setup_door(&w->doors[61], 61, "3F West Storage / Library Door",
              126.0f, 122.0f, false, 12.0f, FLOOR_3F, 58, 59, 18.0f, true,
@@ -1682,11 +1685,6 @@ void world_init(World *w) {
   setup_door(&w->doors[74], 74, "3F Clock Tower West Door", 126.0f, 234.0f,
              false, 11.5f, FLOOR_3F, 36, 60, 18.0f, true, ITEM_NONE);
   set_door_gap(&w->doors[74], false, 126.0f, 228.0f, 240.0f);
-
-  setup_door(&w->doors[75], 75, "Workers' Storage Door", 386.0f, 94.0f,
-             false, 10.5f, FLOOR_UG_MIDDLE, 66, 70, 18.0f, true,
-             ITEM_NONE);
-  set_door_gap(&w->doors[75], false, 386.0f, 88.0f, 100.0f);
 
   /* World items (Claire 2nd Run, Hardcore) */
   static const struct {
@@ -1789,7 +1787,7 @@ void world_init(World *w) {
     { ITEM_FLASH_GRENADE, 1, 116.0f, 146.0f, FLOOR_2F, 50 },
     { ITEM_FLAME_ROUNDS, 2, 114.0f, 124.0f, FLOOR_2F, 50 },
     { ITEM_LC_AMMO, 6, 104.0f, 118.0f, FLOOR_2F, 50 },
-    { ITEM_MQ11, 24, 99.0f, 77.0f, FLOOR_2F, 51 },
+    { ITEM_MQ11, 24, 101.0f, 77.0f, FLOOR_2F, 51 },
     { ITEM_GUNPOWDER, 1, 100.0f, 214.0f, FLOOR_2F, 52 },
     { ITEM_PORTABLE_SAFE, 1, 78.0f, 204.0f, FLOOR_2F, 52 },
     { ITEM_SMG_AMMO, 50, 462.0f, 56.0f, FLOOR_2F, 54 },
@@ -1921,7 +1919,7 @@ void world_init(World *w) {
       FLOOR_2F, 34, ITEM_NONE, false },
     { 13, CONT_BAG, "First Aid Bag", 120.0f, 164.0f, 125.0f, 172.0f,
       FLOOR_2F, 50, ITEM_NONE, false },
-    { 14, CONT_LOCKER, "Weapons Locker", 94.0f, 63.0f, 104.0f, 71.0f,
+    { 14, CONT_LOCKER, "Weapons Locker", 96.0f, 63.0f, 106.0f, 71.0f,
       FLOOR_2F, 51, ITEM_NONE, false },
     { 15, CONT_LOCKER, "Locker", 499.0f, 58.0f, 505.0f, 66.0f,
       FLOOR_3F, 64, ITEM_NONE, false },
@@ -2068,8 +2066,8 @@ void world_init(World *w) {
   w->portals[9] = (PortalSpot){ 9, PORTAL_LADDER, FLOOR_B1, 39, 254.0f, 276.0f, FLOOR_UG_MIDDLE, 271.0f, 226.0f, "Ladder", 0 };
   w->portals[10] = (PortalSpot){ 10, PORTAL_ELEVATOR, FLOOR_B1, 40, 318.0f, 98.0f, FLOOR_2F, 318.0f, 22.0f, "Express Elevator", 2 };
   w->portals[11] = (PortalSpot){ 11, PORTAL_ELEVATOR, FLOOR_2F, 53, 318.0f, 22.0f, FLOOR_B1, 318.0f, 98.0f, "Express Elevator", 2 };
-  w->portals[12] = (PortalSpot){ 12, PORTAL_LADDER, FLOOR_2F, 47, 142.0f, 102.0f, FLOOR_3F, 142.0f, 102.0f, "Ladder", 0 };
-  w->portals[13] = (PortalSpot){ 13, PORTAL_LADDER, FLOOR_3F, 59, 142.0f, 102.0f, FLOOR_2F, 142.0f, 102.0f, "Ladder", 0 };
+  w->portals[12] = (PortalSpot){ 12, PORTAL_LADDER, FLOOR_2F, 47, 136.0f, 104.0f, FLOOR_3F, 136.0f, 104.0f, "Ladder", 0 };
+  w->portals[13] = (PortalSpot){ 13, PORTAL_LADDER, FLOOR_3F, 59, 136.0f, 104.0f, FLOOR_2F, 136.0f, 104.0f, "Ladder", 0 };
   w->portals[14] = (PortalSpot){ 14, PORTAL_LADDER, FLOOR_3F, 64, 554.0f, 134.0f, FLOOR_2F, 566.0f, 124.0f, "Ladder", 0 };
   w->portals[15] = (PortalSpot){ 15, PORTAL_LADDER, FLOOR_2F, 57, 566.0f, 124.0f, FLOOR_3F, 554.0f, 134.0f, "Ladder", 0 };
 
@@ -2122,9 +2120,8 @@ void world_init(World *w) {
     { FLOOR_2F, 34, { 96.0f, 6.0f, 96.0f, 16.0f, 0 } },
     { FLOOR_2F, 34, { 96.0f, 32.0f, 96.0f, 42.0f, 0 } },
     { FLOOR_2F, 34, { 96.0f, 16.0f, 96.0f, 32.0f, 0 } },
-    { FLOOR_2F, 47, { 126.0f, 68.0f, 134.0f, 68.0f, 0 } },
-    { FLOOR_2F, 47, { 134.0f, 68.0f, 134.0f, 100.0f, 0 } },
-    { FLOOR_2F, 47, { 126.0f, 100.0f, 134.0f, 100.0f, 0 } },
+    { FLOOR_2F, 47, { 132.0f, 62.0f, 132.0f, 96.0f, 0 } },
+    { FLOOR_2F, 47, { 126.0f, 96.0f, 132.0f, 96.0f, 0 } },
     { FLOOR_2F, 47, { 126.0f, 118.0f, 140.0f, 118.0f, 0 } },
     { FLOOR_2F, 47, { 140.0f, 118.0f, 140.0f, 132.0f, 0 } },
     { FLOOR_2F, 47, { 126.0f, 132.0f, 140.0f, 132.0f, 0 } },
@@ -2140,9 +2137,8 @@ void world_init(World *w) {
     { FLOOR_2F, 47, { 134.0f, 186.0f, 134.0f, 196.0f, 0 } },
     { FLOOR_2F, 48, { 166.0f, 196.0f, 166.0f, 210.0f, 0 } },
     { FLOOR_2F, 48, { 166.0f, 228.0f, 166.0f, 244.0f, 0 } },
-    { FLOOR_2F, 50, { 96.0f, 108.0f, 96.0f, 138.0f, 0 } },
-    { FLOOR_2F, 50, { 68.0f, 138.0f, 74.0f, 138.0f, 0 } },
-    { FLOOR_2F, 50, { 86.0f, 138.0f, 96.0f, 138.0f, 0 } },
+    { FLOOR_2F, 50, { 96.0f, 108.0f, 96.0f, 124.0f, 0 } },
+    { FLOOR_2F, 50, { 68.0f, 138.0f, 96.0f, 138.0f, 0 } },
     { FLOOR_2F, 50, { 68.0f, 168.0f, 88.0f, 168.0f, 0 } },
     { FLOOR_2F, 50, { 88.0f, 168.0f, 88.0f, 196.0f, 0 } },
     { FLOOR_2F, 52, { 112.0f, 196.0f, 112.0f, 224.0f, 0 } },
@@ -2154,9 +2150,9 @@ void world_init(World *w) {
     { FLOOR_2F, 57, { 548.0f, 84.0f, 572.0f, 84.0f, 0 } },
     { FLOOR_2F, 57, { 548.0f, 84.0f, 548.0f, 114.0f, 0 } },
     /* 3F */
-    { FLOOR_3F, 58, { 46.0f, 136.0f, 76.0f, 136.0f, 0 } },
-    { FLOOR_3F, 58, { 96.0f, 136.0f, 126.0f, 136.0f, 0 } },
-    { FLOOR_3F, 58, { 76.0f, 136.0f, 96.0f, 136.0f, 0 } },
+    { FLOOR_3F, 58, { 46.0f, 166.0f, 76.0f, 166.0f, 0 } },
+    { FLOOR_3F, 58, { 96.0f, 166.0f, 126.0f, 166.0f, 0 } },
+    { FLOOR_3F, 58, { 76.0f, 166.0f, 96.0f, 166.0f, 0 } },
     { FLOOR_3F, 59, { 176.0f, 178.0f, 206.0f, 178.0f, 0 } },
     { FLOOR_3F, 36, { 24.0f, 164.0f, 46.0f, 164.0f, 0 } },
     { FLOOR_3F, 60, { 156.0f, 214.0f, 186.0f, 214.0f, 0 } },
@@ -2264,6 +2260,7 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[11], 11, PUZ_INFO, FLOOR_2F, 29, 548.0f, 122.0f,
                "Valve Handle Slot");
   w->puzzles[11].info_msg = "A Valve Handle is required.";
+  w->puzzles[11].solved = true;
   setup_puzzle(&w->puzzles[12], 12, PUZ_VALVE, FLOOR_2F, 34, 106.0f, 24.0f,
                "Steam Pipe");
   setup_puzzle(&w->puzzles[13], 13, PUZ_FUSEBOX, FLOOR_1F, 5, 384.0f, 240.0f,
@@ -2273,12 +2270,12 @@ void world_init(World *w) {
   strcpy(w->puzzles[14].code, "TWI");
   w->puzzles[14].reward1 = ITEM_UNICORN_MEDALLION;
   w->puzzles[14].reward1_count = 1;
-  setup_puzzle(&w->puzzles[15], 15, PUZ_DIAL, FLOOR_3F, 58, 86.0f, 172.0f,
+  setup_puzzle(&w->puzzles[15], 15, PUZ_DIAL, FLOOR_3F, 58, 86.0f, 194.0f,
                "Maiden Statue");
   strcpy(w->puzzles[15].code, "RAM");
   w->puzzles[15].reward1 = ITEM_MAIDEN_MEDALLION;
   w->puzzles[15].reward1_count = 1;
-  setup_puzzle(&w->puzzles[16], 16, PUZ_C4, FLOOR_3F, 58, 86.0f, 128.0f,
+  setup_puzzle(&w->puzzles[16], 16, PUZ_C4, FLOOR_3F, 58, 86.0f, 158.0f,
                "C4 Barricade");
   setup_puzzle(&w->puzzles[17], 17, PUZ_STARS_PC, FLOOR_2F, 50, 86.0f, 126.0f,
                "PC");
@@ -2299,6 +2296,7 @@ void world_init(World *w) {
   setup_puzzle(&w->puzzles[24], 24, PUZ_INFO, FLOOR_1F, 38, 500.0f, -6.0f,
                "Boiler Room Sign");
   w->puzzles[24].info_msg = "The boiler room door is jammed open.";
+  w->puzzles[24].solved = true;
   setup_puzzle(&w->puzzles[25], 25, PUZ_INFO, FLOOR_UG_LOWER, 68, 200.0f,
                90.0f, "Machinery Console");
   w->puzzles[25].info_msg = "The machinery has gone quiet.";
