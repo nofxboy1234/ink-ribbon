@@ -604,7 +604,9 @@ static void ear_clip(const std::vector<Vec2> &poly,
 
 static void triangulate_room(const EdRoom &room, std::vector<Vec2> &tris) {
   if (room.poly.size() < 3) return;
-  std::vector<Vec2> outer = room.poly;
+  std::vector<Vec2> outer;
+  ed_room_flatten_poly(room, outer);
+  if (outer.size() < 3) return;
   if (poly_signed_area(outer) < 0.0f) {
     std::reverse(outer.begin(), outer.end());
   }
@@ -829,7 +831,9 @@ void ed_render_gpu_frame(EdApp &app, int fb_w, int fb_h) {
       }
       b.shadow_first = (int)shadow_verts.size();
       if (r.auto_walls) {
-        add_loop_shadows(shadow_verts, r.poly);
+        std::vector<Vec2> flat;
+        ed_room_flatten_poly(r, flat);
+        add_loop_shadows(shadow_verts, flat);
         for (const auto &h : r.holes) add_loop_shadows(shadow_verts, h);
       }
       b.shadow_count = (int)shadow_verts.size() - b.shadow_first;
@@ -1344,7 +1348,8 @@ static void draw_hazard_strip_s(ImDrawList *dl, float cx, float cy, float len,
 static void draw_door_map(const MapDraw &m, const EdDoor &d) {
   if (d.width <= 0.1f) return;
   float len = d.width * m.zoom;
-  float th = clampf_local(5.0f * m.zoom, 2.4f, 10.0f);
+  float th = clampf_local((d.thickness > 0.5f ? d.thickness : 8.0f) * m.zoom,
+                          2.0f, 64.0f);
   ImVec2 c = ms(m, d.x, d.y);
   float cx = c.x, cy = c.y;
   if (d.mark == 8 /* DMARK_HAZARD */) {
@@ -1509,14 +1514,17 @@ static void draw_stairs_map(const MapDraw &m, const EdStair &s) {
       draw_line_s(m.dl, x, y0, x, y1, th, col_hex(base, fade));
     }
   };
-  if (s.step_size > 0.5f) {
+  if (s.is_landing) {
+    m.dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                        col_rgba(92, 92, 83, 60));
+  } else if (s.step_size > 0.5f) {
     float span_px = s.vertical_run ? std::fabs(s.y1 - s.y0)
                                    : std::fabs(s.x1 - s.x0);
     int drawn = 0;
     if (span_px > 0.5f) {
       for (int i = 0; i < 256; i++) {
         float pos = ((float)i + 0.5f) * s.step_size;
-        if (pos >= span_px) break;
+        if (pos >= span_px + s.step_size * 0.25f) break;
         draw_tread(pos / span_px);
         drawn++;
       }
@@ -1866,7 +1874,8 @@ static void draw_link_arrows(const MapDraw &m) {
 static void draw_room_label_map(const MapDraw &m, const EdRoom &r) {
   const EdApp &app = *m.app;
   if (r.label.empty() || !app.label_font) return;
-  float fs = clampf_local(22.0f * app.zoom, 7.0f, 56.0f);
+  float base_sz = (r.label_size > 0.5f) ? r.label_size : 15.0f;
+  float fs = clampf_local(base_sz * app.zoom * 1.15f, 8.0f, 96.0f);
   ImVec2 c = ms(m, r.label_x, r.label_y);
   std::vector<std::string> lines;
   {
@@ -1911,6 +1920,16 @@ static void draw_handle_square(ImDrawList *dl, ImVec2 p, ImU32 col) {
               0, 1.6f);
 }
 
+static void draw_handle_diamond(ImDrawList *dl, ImVec2 p, float r,
+                                ImU32 fill, ImU32 line, float th) {
+  ImVec2 pts[4] = {
+    ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
+    ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)
+  };
+  if (fill != 0) dl->AddConvexPolyFilled(pts, 4, fill);
+  if (line != 0) dl->AddPolyline(pts, 4, line, ImDrawFlags_Closed, th);
+}
+
 static void draw_handles_and_selection(const MapDraw &m) {
   const EdApp &app = *m.app;
   if (app.preview_mode) return;
@@ -1932,7 +1951,9 @@ static void draw_handles_and_selection(const MapDraw &m) {
     if (kind == OBJ_ROOM) {
       for (const auto &r : app.proj.rooms) {
         if (r.uid != uid) continue;
-        draw_room_polyline(m, r.poly, hl, 2.4f);
+        std::vector<Vec2> flat;
+        ed_room_flatten_poly(r, flat);
+        draw_room_polyline(m, flat, hl, 2.4f);
         for (const auto &h : r.holes) draw_room_polyline(m, h, hl, 1.6f);
         break;
       }
@@ -1954,7 +1975,9 @@ static void draw_handles_and_selection(const MapDraw &m) {
         if (d.uid != uid) continue;
         ImVec2 c = ms(m, d.x, d.y);
         float l = std::max(8.0f, d.width * m.zoom) * 0.5f + 4.0f;
-        float t = clampf_local(5.0f * m.zoom, 2.4f, 10.0f) * 0.5f + 4.0f;
+        float th = clampf_local(
+            (d.thickness > 0.5f ? d.thickness : 8.0f) * m.zoom, 2.0f, 64.0f);
+        float t = th * 0.5f + 4.0f;
         if (d.horizontal) dl->AddRect(ImVec2(c.x - l, c.y - t), ImVec2(c.x + l, c.y + t), hl, 2.0f, 0, 1.8f);
         else dl->AddRect(ImVec2(c.x - t, c.y - l), ImVec2(c.x + t, c.y + l), hl, 2.0f, 0, 1.8f);
         break;
@@ -2038,6 +2061,26 @@ static void draw_handles_and_selection(const MapDraw &m) {
     for (const auto &r : app.proj.rooms) {
       if (r.uid != uid) continue;
       for (const auto &p : r.poly) draw_handle_square(dl, ms(m, p.x, p.y), hc);
+      size_t n = r.poly.size();
+      for (size_t i = 0; i < n; i++) {
+        const Vec2 &a = r.poly[i];
+        const Vec2 &b = r.poly[(i + 1) % n];
+        bool active = i < r.poly_curves.size() && r.poly_curves[i].active;
+        if (active) {
+          ImVec2 pa = ms(m, a.x, a.y);
+          ImVec2 pb = ms(m, b.x, b.y);
+          ImVec2 pc = ms(m, r.poly_curves[i].cx, r.poly_curves[i].cy);
+          ImU32 tan = col_rgba(255, 190, 70, 135);
+          draw_dashed_line_s(dl, pa, pc, tan, 1.0f, 5.0f, 4.0f);
+          draw_dashed_line_s(dl, pc, pb, tan, 1.0f, 5.0f, 4.0f);
+          draw_handle_diamond(dl, pc, 5.2f, col_rgba(40, 28, 8, 235),
+                              col_rgba(255, 190, 70, 255), 1.8f);
+        } else {
+          ImVec2 pm = ms(m, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+          draw_handle_diamond(dl, pm, 3.6f, 0, col_rgba(190, 214, 218, 150),
+                              1.2f);
+        }
+      }
       break;
     }
   } else if (kind == OBJ_WALL) {
@@ -2136,7 +2179,7 @@ static void draw_ghosts(const MapDraw &m) {
         if (span_px > 0.5f) {
           for (int i = 0; i < 256; i++) {
             float pos = ((float)i + 0.5f) * app.stair_step_size;
-            if (pos >= span_px) break;
+            if (pos >= span_px + app.stair_step_size * 0.25f) break;
             ghost_tread(pos / span_px);
             drawn++;
           }
@@ -2148,23 +2191,79 @@ static void draw_ghosts(const MapDraw &m) {
           ghost_tread((float)i / (float)steps);
         }
       }
+      if (app.stair_auto_join) {
+        float sx0 = std::min(app.draft_rect_a.x, app.draft_rect_b.x);
+        float sx1 = std::max(app.draft_rect_a.x, app.draft_rect_b.x);
+        float sy0 = std::min(app.draft_rect_a.y, app.draft_rect_b.y);
+        float sy1 = std::max(app.draft_rect_a.y, app.draft_rect_b.y);
+        for (const auto &os : app.proj.stairs) {
+          if (os.floor != app.cur_floor || os.is_landing) continue;
+          if (os.vertical_run == app.stair_vertical) continue;
+          float ox0 = std::min(os.x0, os.x1);
+          float ox1 = std::max(os.x0, os.x1);
+          float oy0 = std::min(os.y0, os.y1);
+          float oy1 = std::max(os.y0, os.y1);
+          float ix0 = std::max(sx0, ox0);
+          float ix1 = std::min(sx1, ox1);
+          float iy0 = std::max(sy0, oy0);
+          float iy1 = std::min(sy1, oy1);
+          if (ix1 - ix0 < 4.0f || iy1 - iy0 < 4.0f) continue;
+          ImVec2 qa = ms(m, ix0, iy0);
+          ImVec2 qb = ms(m, ix1, iy1);
+          dl->AddRectFilled(qa, qb, col_rgba(255, 205, 70, 85));
+          dl->AddRect(qa, qb, col_rgba(110, 235, 255, 255), 0.0f, 0, 2.0f);
+          draw_pill(dl, ImVec2((qa.x + qb.x) * 0.5f, (qa.y + qb.y) * 0.5f),
+                    "Landing", col_rgba(20, 36, 42, 232),
+                    col_rgba(130, 238, 255, 255));
+        }
+      }
     }
   }
 
   if (multi_point && (!app.draft_pts.empty() || app.cursor_in_canvas)) {
-    std::vector<ImVec2> pts;
-    for (const auto &p : app.draft_pts) pts.push_back(ms(m, p.x, p.y));
-    ImVec2 cur = ms(m, app.snap_pos.x, app.snap_pos.y);
-    if (app.cursor_in_canvas) pts.push_back(cur);
     ImU32 col = col_rgba(120, 214, 255, 230);
-    draw_polyline_points(dl, pts, col, 2.0f, false);
-    if (app.draft_pts.size() >= 2 && app.cursor_in_canvas) {
-      ImVec2 first = ms(m, app.draft_pts[0].x, app.draft_pts[0].y);
-      dl->AddLine(pts.back(), first, col_rgba(120, 214, 255, 105), 1.2f);
-      dl->AddCircle(first, 6.0f, col_rgba(120, 255, 150, 235), 14, 2.0f);
-    }
+    ImU32 curve_col = col_rgba(255, 196, 72, 240);
     if (!app.draft_pts.empty()) {
+      for (size_t i = 0; i + 1 < app.draft_pts.size(); i++) {
+        Vec2 p0 = app.draft_pts[i];
+        Vec2 p1 = app.draft_pts[i + 1];
+        bool curved =
+            i < app.draft_curves.size() && app.draft_curves[i].active;
+        if (curved) {
+          ImVec2 a = ms(m, p0.x, p0.y);
+          ImVec2 c = ms(m, app.draft_curves[i].cx, app.draft_curves[i].cy);
+          ImVec2 b = ms(m, p1.x, p1.y);
+          dl->AddBezierQuadratic(a, c, b, curve_col, 2.2f, 24);
+          dl->AddLine(a, c, col_rgba(255, 210, 110, 105), 1.0f);
+          dl->AddLine(c, b, col_rgba(255, 210, 110, 105), 1.0f);
+          draw_handle_diamond(dl, c, 4.2f, col_rgba(40, 28, 8, 225),
+                              curve_col, 1.5f);
+        } else {
+          dl->AddLine(ms(m, p0.x, p0.y), ms(m, p1.x, p1.y), col, 2.0f);
+        }
+      }
+      ImVec2 last = ms(m, app.draft_pts.back().x, app.draft_pts.back().y);
+      if (app.draft_awaiting_ctrl) {
+        ImVec2 endp = ms(m, app.draft_curve_end.x, app.draft_curve_end.y);
+        ImVec2 ctrl = ms(m, app.snap_pos.x, app.snap_pos.y);
+        dl->AddBezierQuadratic(last, ctrl, endp, curve_col, 2.2f, 24);
+        dl->AddLine(last, ctrl, col_rgba(255, 210, 110, 150), 1.1f);
+        dl->AddLine(ctrl, endp, col_rgba(255, 210, 110, 150), 1.1f);
+        dl->AddCircle(ctrl, 4.5f, col_rgba(255, 200, 80, 255), 12, 1.8f);
+        dl->AddCircle(endp, 5.0f, col_rgba(120, 255, 150, 225), 12, 1.5f);
+      } else if (app.cursor_in_canvas) {
+        ImVec2 cur = ms(m, app.snap_pos.x, app.snap_pos.y);
+        dl->AddLine(last, cur, col, 2.0f);
+      }
+      if (app.draft_pts.size() >= 2 && app.cursor_in_canvas &&
+          !app.draft_awaiting_ctrl) {
+        ImVec2 first = ms(m, app.draft_pts[0].x, app.draft_pts[0].y);
+        dl->AddLine(last, first, col_rgba(120, 214, 255, 105), 1.2f);
+      }
       ImVec2 first = ms(m, app.draft_pts[0].x, app.draft_pts[0].y);
+      if (app.draft_pts.size() >= 2) {
+        dl->AddCircle(first, 6.0f, col_rgba(120, 255, 150, 235), 14, 2.0f);
+      }
       dl->AddCircleFilled(first, 4.0f, col_rgba(120, 214, 255, 245));
     }
   }
@@ -2203,7 +2302,9 @@ static void draw_ghosts(const MapDraw &m) {
   if (app.tool == TOOL_DOOR && app.door_ghost_valid) {
     ImVec2 c = ms(m, app.door_ghost_pos.x, app.door_ghost_pos.y);
     float len = std::max(8.0f, app.door_width * app.zoom);
-    float th = clampf_local(5.0f * app.zoom, 2.4f, 10.0f);
+    float th = clampf_local(
+        (app.door_thickness > 0.5f ? app.door_thickness : 8.0f) * app.zoom,
+        2.0f, 64.0f);
     ImU32 gcol = col_rgba(236, 236, 224, 170);
     if (app.door_init_state == 1) gcol = col_rgba(190, 70, 70, 200);
     else if (app.door_init_state == 2) gcol = col_rgba(70, 100, 190, 200);
@@ -2353,7 +2454,9 @@ void ed_render_build_drawlist(EdApp &app) {
   float wall_th = std::max(1.25f, 2.0f * app.zoom);
   for (const auto &r : app.proj.rooms) {
     if (r.floor != app.cur_floor || !r.auto_walls) continue;
-    draw_room_polyline(m, r.poly, wall_col, wall_th);
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(r, flat);
+    draw_room_polyline(m, flat, wall_col, wall_th);
     for (const auto &h : r.holes) draw_room_polyline(m, h, wall_col, wall_th);
   }
   for (const auto &w : app.proj.walls) {

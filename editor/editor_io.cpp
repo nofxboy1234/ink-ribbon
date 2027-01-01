@@ -169,6 +169,7 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_str(f, "label", o.label, 3, true);
     jw_kv_num(f, "label_x", o.label_x, 3, true);
     jw_kv_num(f, "label_y", o.label_y, 3, true);
+    jw_kv_num(f, "label_size", o.label_size, 3, true);
     jw_kv_bool(f, "initially_revealed", o.initially_revealed, 3, true);
     jw_kv_bool(f, "outline_only", o.outline_only, 3, true);
     jw_kv_int(f, "color_mode", o.color_mode, 3, true);
@@ -182,7 +183,30 @@ bool ed_save_json(const EdProject &proj, const char *path) {
       if (h) fputs(", ", f);
       jw_vec_array(f, o.holes[h]);
     }
-    fputs("]\n", f);
+    bool any_curve = false;
+    for (const auto &c : o.poly_curves) {
+      if (c.active) {
+        any_curve = true;
+        break;
+      }
+    }
+    if (any_curve) {
+      fputs("],\n", f);
+      jw_key(f, "poly_curves", 3);
+      fputs("[", f);
+      for (size_t k = 0; k < o.poly.size(); k++) {
+        if (k) fputs(", ", f);
+        if (k < o.poly_curves.size() && o.poly_curves[k].active) {
+          fprintf(f, "[%.3f, %.3f]", (double)o.poly_curves[k].cx,
+                  (double)o.poly_curves[k].cy);
+        } else {
+          fputs("null", f);
+        }
+      }
+      fputs("]\n", f);
+    } else {
+      fputs("]\n", f);
+    }
     fprintf(f, "    }%s\n", i + 1 < proj.rooms.size() ? "," : "");
   }
   fputs("  ],\n", f);
@@ -220,6 +244,7 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_num(f, "y", o.y, 3, true);
     jw_kv_bool(f, "horizontal", o.horizontal, 3, true);
     jw_kv_num(f, "width", o.width, 3, true);
+    jw_kv_num(f, "thickness", o.thickness, 3, true);
     jw_kv_int(f, "init_state", o.init_state, 3, true);
     jw_kv_int(f, "mark", o.mark, 3, true);
     jw_kv_num(f, "reveal_radius", o.reveal_radius, 3, true);
@@ -266,6 +291,7 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_bool(f, "rail_r", o.rail_r, 3, true);
     jw_kv_bool(f, "rail_t", o.rail_t, 3, true);
     jw_kv_bool(f, "rail_b", o.rail_b, 3, true);
+    jw_kv_bool(f, "is_landing", o.is_landing, 3, true);
     jw_kv_bool(f, "has_transition", o.has_transition, 3, true);
     jw_kv_int(f, "target_floor", o.target_floor, 3, true);
     jw_kv_int(f, "trans_dir", o.trans_dir, 3, true);
@@ -761,11 +787,28 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.label = j_str(&v, "label", "");
         o.label_x = (float)j_num(&v, "label_x", 0.0);
         o.label_y = (float)j_num(&v, "label_y", 0.0);
+        o.label_size = (float)j_num(&v, "label_size", 0.0);
         o.initially_revealed = j_bool(&v, "initially_revealed", true);
         o.outline_only = j_bool(&v, "outline_only", false);
         o.color_mode = j_int(&v, "color_mode", 0);
         o.auto_walls = j_bool(&v, "auto_walls", true);
         o.poly = j_poly(v.get("poly"));
+        if (const JVal *curves = v.get("poly_curves")) {
+          if (curves->type == JVal::J_ARR) {
+            o.poly_curves.resize(o.poly.size());
+            size_t lim = std::min(o.poly.size(), curves->arr.size());
+            for (size_t k = 0; k < lim; k++) {
+              const JVal &cv = curves->arr[k];
+              if (cv.type == JVal::J_ARR && cv.arr.size() >= 2 &&
+                  cv.arr[0].type == JVal::J_NUM &&
+                  cv.arr[1].type == JVal::J_NUM) {
+                o.poly_curves[k].active = true;
+                o.poly_curves[k].cx = (float)cv.arr[0].num;
+                o.poly_curves[k].cy = (float)cv.arr[1].num;
+              }
+            }
+          }
+        }
         if (const JVal *holes = v.get("holes")) {
           if (holes->type == JVal::J_ARR) {
             for (const JVal &h : holes->arr) {
@@ -810,7 +853,8 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.x = (float)j_num(&v, "x", 0.0);
         o.y = (float)j_num(&v, "y", 0.0);
         o.horizontal = j_bool(&v, "horizontal", true);
-        o.width = (float)j_num(&v, "width", 24.0);
+        o.width = (float)j_num(&v, "width", 23.0);
+        o.thickness = (float)j_num(&v, "thickness", 8.0);
         o.init_state = j_int(&v, "init_state", 0);
         o.mark = j_int(&v, "mark", 0);
         o.reveal_radius = (float)j_num(&v, "reveal_radius", 50.0);
@@ -857,6 +901,7 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.rail_r = j_bool(&v, "rail_r", false);
         o.rail_t = j_bool(&v, "rail_t", false);
         o.rail_b = j_bool(&v, "rail_b", false);
+        o.is_landing = j_bool(&v, "is_landing", false);
         o.has_transition = j_bool(&v, "has_transition", false);
         o.target_floor = j_int(&v, "target_floor", 0);
         o.trans_dir = j_int(&v, "trans_dir", 0);
@@ -1482,7 +1527,8 @@ void ed_import_game_world(EdProject &proj) {
     ed.y = p.y;
     ed.horizontal = d.horizontal;
     ed.width = d.width * scale_of(ed.floor);
-    if (ed.width < 6.0f) ed.width = 24.0f;
+    if (ed.width < 6.0f) ed.width = 23.0f;
+    ed.thickness = 8.0f;
     ed.init_state = (int)d.state;
     ed.mark = (int)d.mark;
     ed.reveal_radius = d.reveal_radius * scale_of(ed.floor);

@@ -238,6 +238,7 @@ typedef struct Room {
   const char *name;
   const char *label;
   float label_x, label_y;
+  float label_size; /* 0 = default 15px-equivalent */
   FloorId floor;
   bool initially_revealed;
   bool outline_only;
@@ -256,6 +257,7 @@ typedef struct Door {
   float x, y;
   bool horizontal;
   float width;
+  float thickness; /* 0 = built-in default bar thickness */
   FloorId floor;
   int room_a;
   int room_b;
@@ -326,6 +328,7 @@ typedef struct StairGraphic {
   bool vertical_run; /* false: horizontal corridor, true: north-south flight */
   bool rail_l, rail_r, rail_t, rail_b;
   float step_size; /* world units; 0 = use lines/count */
+  bool is_landing; /* flat stairwell landing: no treads, walkable inside */
 } StairGraphic;
 
 typedef struct StairLink {

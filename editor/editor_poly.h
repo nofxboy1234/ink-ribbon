@@ -194,10 +194,13 @@ static inline bool ed_union_rooms(const std::vector<const EdRoom *> &inputs,
   const double kAreaEps = 1e-3;
   for (const EdRoom *room : inputs) {
     if (!room || room->poly.size() < 3) continue;
-    double oa = signed_area(room->poly);
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(*room, flat);
+    if (flat.size() < 3) continue;
+    double oa = signed_area(flat);
     if (std::fabs(oa) <= kAreaEps) continue;
     Geom g;
-    g.outer = room->poly;
+    g.outer = std::move(flat);
     if (oa < 0.0) std::reverse(g.outer.begin(), g.outer.end());
     for (const auto &hole : room->holes) {
       if (hole.size() < 3) continue;
@@ -551,7 +554,11 @@ static inline bool ed_rooms_overlap_or_touch(const EdRoom &a,
     return false;
   }
   auto each_loop = [](const EdRoom &r, auto fn) {
-    if (r.poly.size() >= 2) fn(r.poly);
+    if (r.poly.size() >= 2) {
+      std::vector<Vec2> flat;
+      ed_room_flatten_poly(r, flat);
+      if (flat.size() >= 2) fn(flat);
+    }
     for (const auto &h : r.holes) {
       if (h.size() >= 2) fn(h);
     }
@@ -633,6 +640,7 @@ static inline bool ed_project_union_rooms(
   if (!primary) return false;
   primary->poly = islands[0].poly;
   primary->holes = islands[0].holes;
+  primary->poly_curves.clear();
   if (!ed_room_contains(*primary, primary->label_x, primary->label_y)) {
     Vec2 p = find_interior_point(primary->poly, primary->holes);
     primary->label_x = p.x;
@@ -647,6 +655,7 @@ static inline bool ed_project_union_rooms(
     nr.floor = union_floor;
     nr.poly = islands[i].poly;
     nr.holes = islands[i].holes;
+    nr.poly_curves.clear();
     if (!ed_room_contains(nr, nr.label_x, nr.label_y)) {
       Vec2 p = find_interior_point(nr.poly, nr.holes);
       nr.label_x = p.x;
@@ -689,6 +698,226 @@ static inline bool ed_project_union_rooms(
       for (const auto &h : isl.holes) out->vertices += (int)h.size();
     }
     out->result_uids = result_uids;
+  }
+  return true;
+}
+
+static inline EdStair ed_stair_normalized(const EdStair &s) {
+  EdStair r = s;
+  if (r.x0 > r.x1) std::swap(r.x0, r.x1);
+  if (r.y0 > r.y1) std::swap(r.y0, r.y1);
+  return r;
+}
+
+static inline void ed_stair_update_after_trim(EdStair &s) {
+  ed_stair_update_step_count_from_size(s);
+  s.dest_x = (s.x0 + s.x1) * 0.5f;
+  s.dest_y = (s.y0 + s.y1) * 0.5f;
+}
+
+static inline bool ed_project_add_stair_procedural(
+    EdProject &proj, const EdStair &new_stair, bool auto_join,
+    std::vector<uint32_t> *out_created_uids = nullptr) {
+  EdStair ns = ed_stair_normalized(new_stair);
+  proj.push_undo();
+  if (out_created_uids) out_created_uids->clear();
+  auto note_created = [&](uint32_t uid) {
+    if (out_created_uids && uid != 0) out_created_uids->push_back(uid);
+  };
+  if (!auto_join || ns.is_landing) {
+    ns.uid = proj.alloc_uid();
+    proj.stairs.push_back(ns);
+    note_created(ns.uid);
+    return true;
+  }
+  ns.uid = 0;
+  std::vector<EdStair> pending;
+  pending.push_back(ns);
+  int guard = 0;
+  while (!pending.empty() && guard++ < 1000) {
+    EdStair cur = ed_stair_normalized(pending.back());
+    pending.pop_back();
+    int hit_idx = -1;
+    float ix0 = 0.0f, iy0 = 0.0f, ix1 = 0.0f, iy1 = 0.0f;
+    for (size_t i = 0; i < proj.stairs.size(); i++) {
+      const EdStair &o = proj.stairs[i];
+      if (o.floor != cur.floor) continue;
+      if (!o.is_landing && o.vertical_run == cur.vertical_run) continue;
+      float ax0 = std::min(o.x0, o.x1);
+      float ax1 = std::max(o.x0, o.x1);
+      float ay0 = std::min(o.y0, o.y1);
+      float ay1 = std::max(o.y0, o.y1);
+      float ox0 = std::max(ax0, cur.x0);
+      float ox1 = std::min(ax1, cur.x1);
+      float oy0 = std::max(ay0, cur.y0);
+      float oy1 = std::min(ay1, cur.y1);
+      if (ox1 - ox0 >= 4.0f && oy1 - oy0 >= 4.0f) {
+        hit_idx = (int)i;
+        ix0 = ox0;
+        iy0 = oy0;
+        ix1 = ox1;
+        iy1 = oy1;
+        break;
+      }
+    }
+    if (hit_idx < 0) {
+      cur.uid = proj.alloc_uid();
+      proj.stairs.push_back(cur);
+      note_created(cur.uid);
+      continue;
+    }
+
+    EdStair other = ed_stair_normalized(proj.stairs[(size_t)hit_idx]);
+    uint32_t other_uid = proj.stairs[(size_t)hit_idx].uid;
+
+    if (other.is_landing) {
+      std::vector<EdStair> new_parts;
+      if (!cur.vertical_run) {
+        if (ix0 - cur.x0 >= 10.0f) {
+          EdStair st = cur;
+          st.x0 = cur.x0;
+          st.x1 = ix0;
+          st.rail_r = false;
+          ed_stair_update_after_trim(st);
+          new_parts.push_back(st);
+          other.rail_l = false;
+        }
+        if (cur.x1 - ix1 >= 10.0f) {
+          EdStair st = cur;
+          st.x0 = ix1;
+          st.x1 = cur.x1;
+          st.rail_l = false;
+          ed_stair_update_after_trim(st);
+          new_parts.push_back(st);
+          other.rail_r = false;
+        }
+      } else {
+        if (iy0 - cur.y0 >= 10.0f) {
+          EdStair st = cur;
+          st.y0 = cur.y0;
+          st.y1 = iy0;
+          st.rail_b = false;
+          ed_stair_update_after_trim(st);
+          new_parts.push_back(st);
+          other.rail_t = false;
+        }
+        if (cur.y1 - iy1 >= 10.0f) {
+          EdStair st = cur;
+          st.y0 = iy1;
+          st.y1 = cur.y1;
+          st.rail_t = false;
+          ed_stair_update_after_trim(st);
+          new_parts.push_back(st);
+          other.rail_b = false;
+        }
+      }
+      other.uid = other_uid;
+      proj.stairs[(size_t)hit_idx] = other;
+      for (size_t k = 0; k < new_parts.size(); k++) {
+        new_parts[k].uid = 0;
+        pending.push_back(new_parts[k]);
+      }
+      continue;
+    }
+
+    bool cur_h = !cur.vertical_run;
+    EdStair h = cur_h ? cur : other;
+    EdStair v = cur_h ? other : cur;
+    bool h_existing = !cur_h;
+
+    /* Flush corner snapping for small perpendicular overshoots. */
+    if (h.y0 < iy0 && iy0 - h.y0 <= 10.0f) h.y0 = iy0;
+    if (h.y1 > iy1 && h.y1 - iy1 <= 10.0f) h.y1 = iy1;
+    if (v.x0 < ix0 && ix0 - v.x0 <= 10.0f) v.x0 = ix0;
+    if (v.x1 > ix1 && v.x1 - ix1 <= 10.0f) v.x1 = ix1;
+
+    bool has_left_H = (ix0 - h.x0 >= 10.0f);
+    bool has_right_H = (h.x1 - ix1 >= 10.0f);
+    bool has_top_V = (iy0 - v.y0 >= 10.0f);
+    bool has_bot_V = (v.y1 - iy1 >= 10.0f);
+
+    std::vector<EdStair> h_stubs;
+    if (has_left_H) {
+      EdStair st = h;
+      st.x0 = h.x0;
+      st.x1 = ix0;
+      st.rail_r = false;
+      ed_stair_update_after_trim(st);
+      h_stubs.push_back(st);
+    }
+    if (has_right_H) {
+      EdStair st = h;
+      st.x0 = ix1;
+      st.x1 = h.x1;
+      st.rail_l = false;
+      ed_stair_update_after_trim(st);
+      h_stubs.push_back(st);
+    }
+    std::vector<EdStair> v_stubs;
+    if (has_top_V) {
+      EdStair st = v;
+      st.y0 = v.y0;
+      st.y1 = iy0;
+      st.rail_b = false;
+      ed_stair_update_after_trim(st);
+      v_stubs.push_back(st);
+    }
+    if (has_bot_V) {
+      EdStair st = v;
+      st.y0 = iy1;
+      st.y1 = v.y1;
+      st.rail_t = false;
+      ed_stair_update_after_trim(st);
+      v_stubs.push_back(st);
+    }
+
+    EdStair landing;
+    landing.floor = ns.floor;
+    landing.name = "Stair Landing";
+    landing.x0 = ix0;
+    landing.y0 = iy0;
+    landing.x1 = ix1;
+    landing.y1 = iy1;
+    landing.is_landing = true;
+    landing.vertical_run = false;
+    landing.rail_l = !has_left_H;
+    landing.rail_r = !has_right_H;
+    landing.rail_t = !has_top_V;
+    landing.rail_b = !has_bot_V;
+    landing.dest_x = (ix0 + ix1) * 0.5f;
+    landing.dest_y = (iy0 + iy1) * 0.5f;
+    landing.uid = proj.alloc_uid();
+
+    std::vector<EdStair> existing_stubs;
+    std::vector<EdStair> new_stubs;
+    if (h_existing) {
+      existing_stubs = h_stubs;
+      new_stubs = v_stubs;
+    } else {
+      existing_stubs = v_stubs;
+      new_stubs = h_stubs;
+    }
+
+    if (existing_stubs.empty()) {
+      proj.stairs.erase(proj.stairs.begin() + (long)hit_idx);
+    } else {
+      existing_stubs[0].uid =
+          other_uid != 0 ? other_uid : proj.alloc_uid();
+      proj.stairs[(size_t)hit_idx] = existing_stubs[0];
+      for (size_t k = 1; k < existing_stubs.size(); k++) {
+        existing_stubs[k].uid = proj.alloc_uid();
+        uint32_t nu = existing_stubs[k].uid;
+        proj.stairs.push_back(existing_stubs[k]);
+        note_created(nu);
+      }
+    }
+    uint32_t luid = landing.uid;
+    proj.stairs.push_back(landing);
+    note_created(luid);
+    for (size_t k = 0; k < new_stubs.size(); k++) {
+      new_stubs[k].uid = 0;
+      pending.push_back(new_stubs[k]);
+    }
   }
   return true;
 }

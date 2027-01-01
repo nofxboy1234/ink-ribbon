@@ -1113,7 +1113,9 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
   }
   float cx = mv_sx(m, d->x), cy = mv_sy(m, d->y);
   float len = d->width * m->z;
-  float th = ir_clampf(2.9f * m->z, 2.5f, 10.0f);
+  float th = (d->thickness > 0.05f)
+                 ? ir_clampf(d->thickness * m->z, 2.0f, 64.0f)
+                 : ir_clampf(2.9f * m->z, 2.5f, 10.0f);
   if (d->mark == DMARK_HAZARD) {
     if (d->horizontal) {
       draw_hazard_strip(cx - len * 0.5f, cx + len * 0.5f, cy, th, a);
@@ -1191,6 +1193,7 @@ static void draw_room_label_alpha(const Room *r, const MapView *m, float a) {
     return;
   }
   FontId f = label_font_for_zoom(m->z);
+  float scale = (r->label_size > 0.5f) ? (r->label_size / 15.0f) : 1.0f;
   float cx = mv_sx(m, r->label_x);
   float cy = mv_sy(m, r->label_y);
   char copy[64];
@@ -1204,19 +1207,23 @@ static void draw_room_label_alpha(const Room *r, const MapView *m, float a) {
       lines[n++] = p + 1;
     }
   }
-  float line_h = r_font_line_height(f) * 0.86f;
+  float line_h = r_font_line_height(f) * scale * 0.86f;
   float total = (float)(n - 1) * line_h;
   IrColor outline = ir_hex(0x08080a, 0.85f * a);
   IrColor main = ir_hex(0xf5f5df, a);
   const float off = 1.2f;
   for (int i = 0; i < n; i++) {
     float ty = cy - total * 0.5f + (float)i * line_h -
-               r_font_line_height(f) * 0.5f;
-    r_text_align(f, cx - off, ty, outline, IR_ALIGN_CENTER, lines[i]);
-    r_text_align(f, cx + off, ty, outline, IR_ALIGN_CENTER, lines[i]);
-    r_text_align(f, cx, ty - off, outline, IR_ALIGN_CENTER, lines[i]);
-    r_text_align(f, cx, ty + off, outline, IR_ALIGN_CENTER, lines[i]);
-    r_text_align(f, cx, ty, main, IR_ALIGN_CENTER, lines[i]);
+               r_font_line_height(f) * scale * 0.5f;
+    r_text_align_scaled(f, cx - off, ty, scale, outline, IR_ALIGN_CENTER,
+                        lines[i]);
+    r_text_align_scaled(f, cx + off, ty, scale, outline, IR_ALIGN_CENTER,
+                        lines[i]);
+    r_text_align_scaled(f, cx, ty - off, scale, outline, IR_ALIGN_CENTER,
+                        lines[i]);
+    r_text_align_scaled(f, cx, ty + off, scale, outline, IR_ALIGN_CENTER,
+                        lines[i]);
+    r_text_align_scaled(f, cx, ty, scale, main, IR_ALIGN_CENTER, lines[i]);
   }
 }
 
@@ -2056,17 +2063,48 @@ static void draw_custom_stairs(const Game *g, const MapView *m) {
     float y0 = mv_sy(m, s->y0), y1 = mv_sy(m, s->y1);
     if (x1 < x0) { float t = x0; x0 = x1; x1 = t; }
     if (y1 < y0) { float t = y0; y0 = y1; y1 = t; }
-    int steps = s->lines > 0 ? s->lines : 12;
     float th = ir_clampf(0.69f * m->z, 1.0f, 3.2f);
-    if (s->step_size > 0.05f) {
-      float span = s->vertical_run ? fabsf(s->y1 - s->y0)
-                                   : fabsf(s->x1 - s->x0);
-      int drawn = 0;
-      if (span > 1e-5f) {
-        for (int k = 0; k < 256; k++) {
-          float pos = ((float)k + 0.5f) * s->step_size;
-          if (pos >= span) break;
-          float along = pos / span;
+    if (!s->is_landing) {
+      int steps = s->lines > 0 ? s->lines : 12;
+      if (s->step_size > 0.05f) {
+        float span = s->vertical_run ? fabsf(s->y1 - s->y0)
+                                     : fabsf(s->x1 - s->x0);
+        int drawn = 0;
+        if (span > 1e-5f) {
+          for (int k = 0; k < 256; k++) {
+            float pos = ((float)k + 0.5f) * s->step_size;
+            if (pos >= span + s->step_size * 0.25f) break;
+            float along = pos / span;
+            float fade;
+            if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
+            else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
+            else fade = 0.72f - along * 0.34f;
+            fade = ir_clampf(fade, 0.10f, 1.0f);
+            IrColor c = ir_hex(0x5c5c53, fade * a);
+            if (s->vertical_run) {
+              float y = y0 + along * (y1 - y0);
+              r_line(x0, y, x1, y, th, c);
+            } else {
+              float x = x0 + along * (x1 - x0);
+              r_line(x, y0, x, y1, th, c);
+            }
+            drawn++;
+          }
+        }
+        if (drawn == 0) {
+          float fade = 0.72f - 0.5f * 0.34f;
+          IrColor c = ir_hex(0x5c5c53, fade * a);
+          if (s->vertical_run) {
+            float y = (y0 + y1) * 0.5f;
+            r_line(x0, y, x1, y, th, c);
+          } else {
+            float x = (x0 + x1) * 0.5f;
+            r_line(x, y0, x, y1, th, c);
+          }
+        }
+      } else {
+        for (int k = 0; k < steps; k++) {
+          float along = ((float)k + 0.5f) / (float)steps;
           float fade;
           if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
           else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
@@ -2080,38 +2118,15 @@ static void draw_custom_stairs(const Game *g, const MapView *m) {
             float x = x0 + along * (x1 - x0);
             r_line(x, y0, x, y1, th, c);
           }
-          drawn++;
-        }
-      }
-      if (drawn == 0) {
-        float fade = 0.72f - 0.5f * 0.34f;
-        IrColor c = ir_hex(0x5c5c53, fade * a);
-        if (s->vertical_run) {
-          float y = (y0 + y1) * 0.5f;
-          r_line(x0, y, x1, y, th, c);
-        } else {
-          float x = (x0 + x1) * 0.5f;
-          r_line(x, y0, x, y1, th, c);
-        }
-      }
-    } else {
-      for (int k = 0; k < steps; k++) {
-        float along = ((float)k + 0.5f) / (float)steps;
-        float fade;
-        if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
-        else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
-        else fade = 0.72f - along * 0.34f;
-        fade = ir_clampf(fade, 0.10f, 1.0f);
-        IrColor c = ir_hex(0x5c5c53, fade * a);
-        if (s->vertical_run) {
-          float y = y0 + along * (y1 - y0);
-          r_line(x0, y, x1, y, th, c);
-        } else {
-          float x = x0 + along * (x1 - x0);
-          r_line(x, y0, x, y1, th, c);
         }
       }
     }
+    float rth = ir_clampf(0.75f * m->z, 1.2f, 3.2f);
+    IrColor rail_c = ir_hex(0x6e6e62, 0.95f * a);
+    if (s->rail_l) r_line(x0, y0, x0, y1, rth, rail_c);
+    if (s->rail_r) r_line(x1, y0, x1, y1, rth, rail_c);
+    if (s->rail_t) r_line(x0, y0, x1, y0, rth, rail_c);
+    if (s->rail_b) r_line(x0, y1, x1, y1, rth, rail_c);
   }
 }
 

@@ -110,6 +110,12 @@ static inline float ed_floor_scale(const EdFloor &f) {
   return f.world_scale > 0.0f ? f.world_scale : ed_area_scale(f.area);
 }
 
+struct EdCurveCtrl {
+  bool active = false;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
 struct EdRoom {
   uint32_t uid = 0;
   int floor = 0;
@@ -117,12 +123,14 @@ struct EdRoom {
   std::string label;
   float label_x = 0.0f;
   float label_y = 0.0f;
+  float label_size = 0.0f;
   bool initially_revealed = true;
   bool outline_only = false;
   int color_mode = 0; /* 0=Auto, 1=Blue Completed, 2=Red Searching */
   bool auto_walls = true;
   std::vector<Vec2> poly;
   std::vector<std::vector<Vec2>> holes;
+  std::vector<EdCurveCtrl> poly_curves;
 };
 
 struct EdWall {
@@ -145,7 +153,8 @@ struct EdDoor {
   float x = 0.0f;
   float y = 0.0f;
   bool horizontal = true;
-  float width = 24.0f;
+  float width = 23.0f;
+  float thickness = 8.0f;
   int init_state = 0; /* 0=White Unknown, 1=Red Locked, 2=Blue Unlocked */
   int mark = 0;       /* DoorMark 0..9 */
   float reveal_radius = 50.0f;
@@ -178,6 +187,7 @@ struct EdStair {
   bool rail_r = false;
   bool rail_t = false;
   bool rail_b = false;
+  bool is_landing = false;
   bool has_transition = false;
   int target_floor = 0;
   int trans_dir = 0;
@@ -189,12 +199,48 @@ struct EdStair {
 static inline int ed_stair_tread_count(const EdStair &s) {
   float span = s.vertical_run ? std::fabs(s.y1 - s.y0) : std::fabs(s.x1 - s.x0);
   if (s.step_size > 0.5f && span > 0.5f) {
-    int n = (int)std::floor(span / s.step_size);
+    int n = (int)std::round(span / s.step_size);
     if (n < 1) n = 1;
     if (n > 256) n = 256;
     return n;
   }
   return s.step_count > 0 ? s.step_count : 12;
+}
+
+static inline void ed_stair_update_step_count_from_size(EdStair &s) {
+  if (s.step_size <= 0.5f) return;
+  float span = s.vertical_run ? std::fabs(s.y1 - s.y0)
+                              : std::fabs(s.x1 - s.x0);
+  int cnt = (int)std::round(span / s.step_size);
+  if (cnt < 1) cnt = 1;
+  if (cnt > 256) cnt = 256;
+  s.step_count = cnt;
+}
+
+static inline void ed_stair_resize_run_for_steps(EdStair &s) {
+  if (s.step_size <= 0.5f) return;
+  if (s.step_count < 1) s.step_count = 1;
+  if (s.step_count > 256) s.step_count = 256;
+  float span = (float)s.step_count * s.step_size;
+  if (s.vertical_run) {
+    float ymin = std::min(s.y0, s.y1);
+    if (s.y0 <= s.y1) {
+      s.y0 = ymin;
+      s.y1 = ymin + span;
+    } else {
+      s.y1 = ymin;
+      s.y0 = ymin + span;
+    }
+  } else {
+    float xmin = std::min(s.x0, s.x1);
+    if (s.x0 <= s.x1) {
+      s.x0 = xmin;
+      s.x1 = xmin + span;
+    } else {
+      s.x1 = xmin;
+      s.x0 = xmin + span;
+    }
+  }
 }
 
 struct EdPortal {
@@ -321,8 +367,49 @@ static inline bool ed_point_in_poly(const std::vector<Vec2> &poly, float x,
   return inside;
 }
 
+static inline bool ed_room_has_active_curves(const EdRoom &room) {
+  size_t n = std::min(room.poly.size(), room.poly_curves.size());
+  for (size_t i = 0; i < n; i++) {
+    if (room.poly_curves[i].active) return true;
+  }
+  return false;
+}
+
+static inline void ed_room_flatten_poly(const EdRoom &r,
+                                        std::vector<Vec2> &out,
+                                        int segs = 16) {
+  out.clear();
+  size_t n = r.poly.size();
+  if (n == 0) return;
+  if (segs < 1) segs = 1;
+  out.reserve(n + std::min((size_t)segs, (size_t)64) *
+                          std::min(n, r.poly_curves.size()));
+  for (size_t i = 0; i < n; i++) {
+    const Vec2 &p0 = r.poly[i];
+    const Vec2 &p1 = r.poly[(i + 1) % n];
+    bool curved = i < r.poly_curves.size() && r.poly_curves[i].active;
+    if (!curved) {
+      out.push_back(p0);
+      continue;
+    }
+    Vec2 ctrl{ r.poly_curves[i].cx, r.poly_curves[i].cy };
+    for (int s = 0; s < segs; s++) {
+      float t = (float)s / (float)segs;
+      float u = 1.0f - t;
+      out.push_back(Vec2{
+        u * u * p0.x + 2.0f * u * t * ctrl.x + t * t * p1.x,
+        u * u * p0.y + 2.0f * u * t * ctrl.y + t * t * p1.y
+      });
+    }
+  }
+}
+
 static inline bool ed_room_contains(const EdRoom &room, float x, float y) {
-  if (!ed_point_in_poly(room.poly, x, y)) {
+  if (ed_room_has_active_curves(room)) {
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(room, flat);
+    if (!ed_point_in_poly(flat, x, y)) return false;
+  } else if (!ed_point_in_poly(room.poly, x, y)) {
     return false;
   }
   for (const auto &hole : room.holes) {
@@ -331,6 +418,58 @@ static inline bool ed_room_contains(const EdRoom &room, float x, float y) {
     }
   }
   return true;
+}
+
+static inline void ed_room_insert_vertex(EdRoom &r, size_t index, Vec2 p) {
+  size_t old_n = r.poly.size();
+  if (index > old_n) index = old_n;
+  if (r.poly_curves.size() < old_n) r.poly_curves.resize(old_n);
+  r.poly.insert(r.poly.begin() + (long)index, p);
+  r.poly_curves.insert(r.poly_curves.begin() + (long)index, EdCurveCtrl{});
+  if (r.poly_curves.size() > r.poly.size()) {
+    r.poly_curves.resize(r.poly.size());
+  }
+}
+
+static inline void ed_room_remove_vertex(EdRoom &r, size_t index) {
+  size_t n = r.poly.size();
+  if (index >= n) return;
+  if (n <= 1) {
+    r.poly.clear();
+    r.poly_curves.clear();
+    return;
+  }
+  if (r.poly_curves.size() < n) r.poly_curves.resize(n);
+  r.poly.erase(r.poly.begin() + (long)index);
+  size_t new_n = n - 1;
+  if (index < r.poly_curves.size()) {
+    r.poly_curves.erase(r.poly_curves.begin() + (long)index);
+  }
+  if (r.poly_curves.size() < new_n) r.poly_curves.resize(new_n);
+  if (r.poly_curves.size() > new_n) r.poly_curves.resize(new_n);
+  if (new_n > 0) {
+    size_t prev = (index + new_n - 1) % new_n;
+    r.poly_curves[prev].active = false;
+  }
+}
+
+static inline void ed_room_translate(EdRoom &r, float dx, float dy) {
+  for (auto &p : r.poly) {
+    p.x += dx;
+    p.y += dy;
+  }
+  for (auto &h : r.holes) {
+    for (auto &p : h) {
+      p.x += dx;
+      p.y += dy;
+    }
+  }
+  for (auto &c : r.poly_curves) {
+    c.cx += dx;
+    c.cy += dy;
+  }
+  r.label_x += dx;
+  r.label_y += dy;
 }
 
 struct EdProject {

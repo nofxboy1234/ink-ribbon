@@ -121,7 +121,7 @@ static const char *tool_hint(EdTool t) {
     case TOOL_ROOM_RECT:
       return "Click-drag a rectangle to create a room.";
     case TOOL_ROOM_POLY:
-      return "Click vertices. Click first vertex, double-click or Enter to close. Right-click / Esc cancels.";
+      return "Click vertices. [C] toggles Straight / Bezier Curve. Click first vertex, double-click or Enter to close. Right-click / Esc cancels.";
     case TOOL_WALL:
       return "Click-click polyline walls. Double-click / Enter / right-click finishes. Esc cancels. Curved Arc uses 3 clicks (start, end, control).";
     case TOOL_DOOR:
@@ -222,6 +222,9 @@ static const char *link_kind_name(int k) {
 
 static void cancel_drafts(EdApp &app) {
   app.draft_pts.clear();
+  app.draft_curves.clear();
+  app.draft_awaiting_ctrl = false;
+  app.draft_closing_curve = false;
   app.draft_has_rect = false;
   app.door_ghost_valid = false;
   app.link_drag_active = false;
@@ -673,9 +676,10 @@ static WallSnap nearest_wall_snap(const EdApp &app, Vec2 p) {
   float max_d = 15.0f / std::max(app.zoom, 0.05f);
   for (const auto &r : app.proj.rooms) {
     if (r.floor != app.cur_floor || !r.auto_walls) continue;
-    for (size_t i = 0; i < r.poly.size(); i++) {
-      test_wall_seg(best, r.poly[i], r.poly[(i + 1) % r.poly.size()], p,
-                    max_d);
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(r, flat);
+    for (size_t i = 0; i < flat.size(); i++) {
+      test_wall_seg(best, flat[i], flat[(i + 1) % flat.size()], p, max_d);
     }
     for (const auto &h : r.holes) {
       for (size_t i = 0; i < h.size(); i++) {
@@ -896,6 +900,21 @@ static void collect_handles(const EdApp &app, std::vector<EdHandleInfo> &out) {
         out.push_back(EdHandleInfo{ r->poly[i], ED_HANDLE_ROOM_VERT, uid,
                                     (int)i });
       }
+      size_t n = r->poly.size();
+      for (size_t i = 0; i < n; i++) {
+        const Vec2 &a = r->poly[i];
+        const Vec2 &b = r->poly[(i + 1) % n];
+        bool active = i < r->poly_curves.size() && r->poly_curves[i].active;
+        if (active) {
+          out.push_back(EdHandleInfo{
+            Vec2{ r->poly_curves[i].cx, r->poly_curves[i].cy },
+            ED_HANDLE_ROOM_CURVE_CTRL, uid, (int)i });
+        } else {
+          out.push_back(EdHandleInfo{
+            Vec2{ (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f },
+            ED_HANDLE_ROOM_EDGE_MID, uid, (int)i });
+        }
+      }
     }
   } else if (kind == OBJ_WALL) {
     const EdWall *w = find_uid(app.proj.walls, uid);
@@ -1008,10 +1027,7 @@ static bool translate_uid(EdProject &proj, uint32_t uid, float dx, float dy) {
   }
   for (auto &o : proj.rooms) {
     if (o.uid != uid) continue;
-    for (auto &p : o.poly) { p.x += dx; p.y += dy; }
-    for (auto &h : o.holes) for (auto &p : h) { p.x += dx; p.y += dy; }
-    o.label_x += dx;
-    o.label_y += dy;
+    ed_room_translate(o, dx, dy);
     return true;
   }
   for (auto &o : proj.walls) {
@@ -1066,9 +1082,7 @@ static void duplicate_selected(EdApp &app) {
     if (!selected(app.proj.rooms[i].uid)) continue;
     EdRoom c = app.proj.rooms[i];
     c.uid = app.proj.alloc_uid();
-    for (auto &p : c.poly) { p.x += 20.0f; p.y += 20.0f; }
-    for (auto &h : c.holes) for (auto &p : h) { p.x += 20.0f; p.y += 20.0f; }
-    c.label_x += 20.0f; c.label_y += 20.0f;
+    ed_room_translate(c, 20.0f, 20.0f);
     uint32_t nu = c.uid;
     app.proj.rooms.push_back(std::move(c));
     new_sel.push_back(nu);
@@ -1302,6 +1316,23 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
     }
     return;
   }
+  if (kind == OBJ_ROOM &&
+      (h.kind == ED_HANDLE_ROOM_CURVE_CTRL ||
+       h.kind == ED_HANDLE_ROOM_EDGE_MID)) {
+    EdRoom *r = find_uid(app.proj.rooms, h.uid);
+    if (!r) return;
+    size_t n = r->poly.size();
+    if (n == 0 || h.index < 0 || h.index >= (int)n) return;
+    if (r->poly_curves.size() < n) r->poly_curves.resize(n);
+    Vec2 sp = snap_point(app, cursor, h.uid, nullptr, false, Vec2{ 0, 0 }, &sk);
+    EdCurveCtrl &cv = r->poly_curves[(size_t)h.index];
+    cv.active = true;
+    cv.cx = sp.x;
+    cv.cy = sp.y;
+    app.snap_pos = sp;
+    app.snap_kind = sk;
+    return;
+  }
   if (kind == OBJ_WALL) {
     EdWall *w = find_uid(app.proj.walls, h.uid);
     if (!w) return;
@@ -1338,6 +1369,7 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
     s->x1 = std::max(opp.x, sp.x);
     s->y0 = std::min(opp.y, sp.y);
     s->y1 = std::max(opp.y, sp.y);
+    ed_stair_update_step_count_from_size(*s);
     app.snap_pos = sp; app.snap_kind = sk;
     return;
   }
@@ -1406,6 +1438,9 @@ static void finish_wall_polyline(EdApp &app) {
 static void commit_room_poly(EdApp &app) {
   if (app.draft_pts.size() < 3) {
     app.draft_pts.clear();
+    app.draft_curves.clear();
+    app.draft_awaiting_ctrl = false;
+    app.draft_closing_curve = false;
     return;
   }
   app.proj.push_undo();
@@ -1421,10 +1456,16 @@ static void commit_room_poly(EdApp &app) {
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
+  r.label_size = app.new_room_label_size;
   r.poly = app.draft_pts;
+  r.poly_curves = app.draft_curves;
+  r.poly_curves.resize(r.poly.size());
   uint32_t nu = r.uid;
   app.proj.rooms.push_back(std::move(r));
   app.draft_pts.clear();
+  app.draft_curves.clear();
+  app.draft_awaiting_ctrl = false;
+  app.draft_closing_curve = false;
   ed_ui_select_only(app, nu);
   auto_union_new_room(app, nu);
 }
@@ -1440,6 +1481,9 @@ static void finish_wall_tool(EdApp &app) {
 static void handle_right_click_tool(EdApp &app) {
   if (app.tool == TOOL_ROOM_POLY) {
     app.draft_pts.clear();
+    app.draft_curves.clear();
+    app.draft_awaiting_ctrl = false;
+    app.draft_closing_curve = false;
     app.draft_has_rect = false;
   } else if (app.tool == TOOL_WALL) {
     if (app.wall_kind == EWALL_ARC) {
@@ -1658,7 +1702,7 @@ static void process_hotkeys(EdApp &app) {
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     if (!app.draft_pts.empty() || app.draft_has_rect || app.link_drag_active ||
-        app.drag_mode != ED_DRAG_NONE) {
+        app.draft_awaiting_ctrl || app.drag_mode != ED_DRAG_NONE) {
       if ((app.drag_mode == ED_DRAG_MOVE || app.drag_mode == ED_DRAG_HANDLE) &&
           !app.drag_undo_pushed) {
         app.proj.restore(app.drag_snapshot);
@@ -1670,7 +1714,14 @@ static void process_hotkeys(EdApp &app) {
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-    if (app.tool == TOOL_ROOM_POLY) commit_room_poly(app);
+    if (app.tool == TOOL_ROOM_POLY) {
+      if (app.draft_awaiting_ctrl) {
+        app.draft_awaiting_ctrl = false;
+        app.draft_closing_curve = false;
+      } else {
+        commit_room_poly(app);
+      }
+    }
     else if (app.tool == TOOL_WALL) finish_wall_tool(app);
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
@@ -1692,7 +1743,18 @@ static void process_hotkeys(EdApp &app) {
     if (ImGui::IsKeyPressed(ImGuiKey_D, false)) set_tool(app, TOOL_DOOR);
     if (ImGui::IsKeyPressed(ImGuiKey_S, false)) set_tool(app, TOOL_STAIR);
     if (ImGui::IsKeyPressed(ImGuiKey_I, false)) set_tool(app, TOOL_ITEM);
-    if (ImGui::IsKeyPressed(ImGuiKey_C, false)) set_tool(app, TOOL_CONTAINER);
+    if (ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+      if (app.tool == TOOL_ROOM_POLY) {
+        app.draft_curve_mode = !app.draft_curve_mode;
+        app.draft_awaiting_ctrl = false;
+        app.draft_closing_curve = false;
+        ed_set_status(app, app.draft_curve_mode
+                              ? "Room Poly: Bezier Curve mode. Click endpoint, then curve bulge."
+                              : "Room Poly: Straight mode.");
+      } else {
+        set_tool(app, TOOL_CONTAINER);
+      }
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) set_tool(app, TOOL_PUZZLE);
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) set_tool(app, TOOL_PORTAL);
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) set_tool(app, TOOL_FACILITY);
@@ -1721,6 +1783,7 @@ static void create_room_rect(EdApp &app, Vec2 a, Vec2 b) {
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
+  r.label_size = app.new_room_label_size;
   r.poly = { Vec2{ x0, y0 }, Vec2{ x1, y0 }, Vec2{ x1, y1 }, Vec2{ x0, y1 } };
   uint32_t nu = r.uid;
   app.proj.rooms.push_back(std::move(r));
@@ -1732,15 +1795,17 @@ static void create_stair_rect(EdApp &app, Vec2 a, Vec2 b) {
   float x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x);
   float y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
   if (x1 - x0 < 2.0f || y1 - y0 < 2.0f) return;
-  app.proj.push_undo();
   EdStair s;
-  s.uid = app.proj.alloc_uid();
   s.floor = app.cur_floor;
   s.name = "Stair " + std::to_string(next_object_number(app.proj, OBJ_STAIR));
   s.x0 = x0; s.y0 = y0; s.x1 = x1; s.y1 = y1;
   s.vertical_run = app.stair_vertical;
-  s.step_count = app.stair_steps;
   s.step_size = app.stair_step_size;
+  if (s.step_size > 0.5f) {
+    ed_stair_update_step_count_from_size(s);
+  } else {
+    s.step_count = app.stair_steps;
+  }
   s.fade_dir = app.stair_fade_dir;
   s.rail_l = app.stair_rail_l;
   s.rail_r = app.stair_rail_r;
@@ -1752,9 +1817,19 @@ static void create_stair_rect(EdApp &app, Vec2 a, Vec2 b) {
   s.keep_pos = app.stair_keep_pos;
   s.dest_x = (x0 + x1) * 0.5f;
   s.dest_y = (y0 + y1) * 0.5f;
-  uint32_t nu = s.uid;
-  app.proj.stairs.push_back(s);
-  ed_ui_select_only(app, nu);
+  std::vector<uint32_t> created;
+  ed_project_add_stair_procedural(app.proj, s, app.stair_auto_join, &created);
+  if (!created.empty()) {
+    uint32_t sel = created.back();
+    for (uint32_t uid : created) {
+      const EdStair *cs = find_uid(app.proj.stairs, uid);
+      if (cs && cs->is_landing) {
+        sel = uid;
+        break;
+      }
+    }
+    ed_ui_select_only(app, sel);
+  }
 }
 
 static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
@@ -2136,22 +2211,74 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
     } else if (app.tool == TOOL_ROOM_POLY) {
       bool have_anchor = !app.draft_pts.empty();
       Vec2 anchor = have_anchor ? app.draft_pts.back() : Vec2{ 0, 0 };
-      app.snap_pos = snap_point(app, raw, 0, nullptr, have_anchor, anchor, &sk);
+      bool curve_draft = app.draft_curve_mode && have_anchor;
+      if (curve_draft && app.draft_awaiting_ctrl) {
+        app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
+      } else {
+        app.snap_pos =
+            snap_point(app, raw, 0, nullptr, have_anchor, anchor, &sk);
+      }
       app.snap_kind = sk;
-      if (dbl_click) {
-        commit_room_poly(app);
-      } else if (left_clicked) {
-        bool close = false;
-        if (app.draft_pts.size() >= 3) {
-          ImVec2 first = world_to_screen(app, app.draft_pts[0].x,
-                                         app.draft_pts[0].y);
-          float dx = mp.x - first.x, dy = mp.y - first.y;
-          if (dx * dx + dy * dy <= 10.0f * 10.0f) close = true;
-        }
-        if (close) {
+      if (!curve_draft) {
+        if (dbl_click && !app.draft_curve_mode) {
           commit_room_poly(app);
+        } else if (left_clicked) {
+          bool close = false;
+          if (app.draft_pts.size() >= 3) {
+            ImVec2 first = world_to_screen(app, app.draft_pts[0].x,
+                                           app.draft_pts[0].y);
+            float dx = mp.x - first.x, dy = mp.y - first.y;
+            if (dx * dx + dy * dy <= 10.0f * 10.0f) close = true;
+          }
+          if (close) {
+            commit_room_poly(app);
+          } else {
+            app.draft_pts.push_back(app.snap_pos);
+            if (app.draft_curves.size() < app.draft_pts.size() - 1) {
+              app.draft_curves.resize(app.draft_pts.size() - 1);
+            }
+            app.draft_curves.push_back(EdCurveCtrl{});
+            if (app.draft_curves.size() > app.draft_pts.size()) {
+              app.draft_curves.resize(app.draft_pts.size());
+            }
+          }
+        }
+      } else if (left_clicked) {
+        if (app.draft_awaiting_ctrl) {
+          if (app.draft_curves.size() < app.draft_pts.size()) {
+            app.draft_curves.resize(app.draft_pts.size());
+          }
+          if (!app.draft_curves.empty()) {
+            app.draft_curves.back().active = true;
+            app.draft_curves.back().cx = app.snap_pos.x;
+            app.draft_curves.back().cy = app.snap_pos.y;
+          }
+          bool closing = app.draft_closing_curve;
+          app.draft_awaiting_ctrl = false;
+          app.draft_closing_curve = false;
+          if (closing) {
+            commit_room_poly(app);
+          } else {
+            app.draft_pts.push_back(app.draft_curve_end);
+            app.draft_curves.resize(app.draft_pts.size());
+          }
         } else {
-          app.draft_pts.push_back(app.snap_pos);
+          bool close = false;
+          if (app.draft_pts.size() >= 3) {
+            ImVec2 first = world_to_screen(app, app.draft_pts[0].x,
+                                           app.draft_pts[0].y);
+            float dx = mp.x - first.x, dy = mp.y - first.y;
+            if (dx * dx + dy * dy <= 10.0f * 10.0f) close = true;
+          }
+          if (close) {
+            app.draft_awaiting_ctrl = true;
+            app.draft_closing_curve = true;
+            app.draft_curve_end = app.draft_pts[0];
+          } else {
+            app.draft_curve_end = app.snap_pos;
+            app.draft_awaiting_ctrl = true;
+            app.draft_closing_curve = false;
+          }
         }
       }
     } else if (app.tool == TOOL_WALL) {
@@ -2219,6 +2346,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
         d.y = app.door_ghost_pos.y;
         d.horizontal = app.door_ghost_horizontal;
         d.width = app.door_width;
+        d.thickness = app.door_thickness;
         d.init_state = app.door_init_state;
         d.mark = app.door_mark;
         d.reveal_radius = app.door_reveal_radius;
@@ -2383,6 +2511,60 @@ static bool stair_step_size_ui(const char *id, float *step_size) {
   return changed;
 }
 
+static bool room_label_size_ui(const char *id, float *label_size) {
+  bool changed = false;
+  ImGui::PushID(id);
+  if (ImGui::DragFloat("Label size", label_size, 0.5f, 0.0f, 64.0f,
+                       *label_size <= 0.5f ? "Auto (15)" : "%.1f px")) {
+    changed = true;
+  }
+  static const float kPresets[5] = { 0.0f, 12.0f, 15.0f, 20.0f, 26.0f };
+  static const char *kLabels[5] = { "Auto", "12", "15", "20", "26" };
+  for (int i = 0; i < 5; i++) {
+    if (i > 0) ImGui::SameLine(0.0f, 3.0f);
+    if (ImGui::SmallButton(kLabels[i])) {
+      *label_size = kPresets[i];
+      changed = true;
+    }
+  }
+  ImGui::PopID();
+  return changed;
+}
+
+static bool door_width_ui(const char *id, float *width) {
+  bool changed = false;
+  ImGui::PushID(id);
+  if (ImGui::DragFloat("Width", width, 0.5f, 4.0f, 400.0f, "%.1f px")) {
+    changed = true;
+  }
+  if (ImGui::SmallButton("Single (23)")) {
+    *width = 23.0f;
+    changed = true;
+  }
+  ImGui::SameLine(0.0f, 3.0f);
+  if (ImGui::SmallButton("Double (47)")) {
+    *width = 47.0f;
+    changed = true;
+  }
+  ImGui::PopID();
+  return changed;
+}
+
+static bool door_thickness_ui(const char *id, float *thickness) {
+  bool changed = false;
+  ImGui::PushID(id);
+  if (ImGui::DragFloat("Thickness", thickness, 0.5f, 2.0f, 48.0f,
+                       "%.1f px")) {
+    changed = true;
+  }
+  if (ImGui::SmallButton("Default (8)")) {
+    *thickness = 8.0f;
+    changed = true;
+  }
+  ImGui::PopID();
+  return changed;
+}
+
 static void ui_tool_options(EdApp &app) {
   ImGui::SeparatorText("Tool Options");
   switch (app.tool) {
@@ -2392,10 +2574,27 @@ static void ui_tool_options(EdApp &app) {
     case TOOL_ROOM_RECT:
     case TOOL_ROOM_POLY: {
       ImGui::TextWrapped("%s", tool_hint(app.tool));
+      if (app.tool == TOOL_ROOM_POLY) {
+        ImGui::SeparatorText("Segment Mode");
+        if (ImGui::RadioButton("Straight", !app.draft_curve_mode)) {
+          app.draft_curve_mode = false;
+          app.draft_awaiting_ctrl = false;
+          app.draft_closing_curve = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Bezier Curve [C]", app.draft_curve_mode)) {
+          app.draft_curve_mode = true;
+        }
+        if (app.draft_curve_mode) {
+          ImGui::TextWrapped(
+              "Curve mode: click endpoint, then click curve bulge. [C] toggle Straight/Curve.");
+        }
+      }
       ImGui::Checkbox("Auto walls", &app.new_room_auto_walls);
       ImGui::Checkbox("Outline only", &app.new_room_outline_only);
       ImGui::Checkbox("Auto-union with overlapping rooms",
                       &app.new_room_auto_union);
+      room_label_size_ui("tool_room_label_size", &app.new_room_label_size);
       const char *modes[3] = { "Auto", "Blue Completed", "Red Searching" };
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Color mode", &app.new_room_color, modes, 3);
@@ -2420,7 +2619,8 @@ static void ui_tool_options(EdApp &app) {
       ImGui::Combo("Init state", &app.door_init_state, states, 3);
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Mark", &app.door_mark, marks, 10);
-      ImGui::DragFloat("Width", &app.door_width, 0.5f, 4.0f, 400.0f, "%.1f px");
+      door_width_ui("tool_door_width", &app.door_width);
+      door_thickness_ui("tool_door_thickness", &app.door_thickness);
       ImGui::DragFloat("Reveal radius", &app.door_reveal_radius, 0.5f, 4.0f,
                        400.0f, "%.1f px");
       ImGui::Checkbox("Auto unlock", &app.door_auto_unlock);
@@ -2429,7 +2629,20 @@ static void ui_tool_options(EdApp &app) {
       break;
     }
     case TOOL_STAIR: {
-      ImGui::Checkbox("Vertical run", &app.stair_vertical);
+      if (ImGui::Checkbox("Vertical run", &app.stair_vertical)) {
+        if (app.stair_vertical) {
+          app.stair_rail_l = true;
+          app.stair_rail_r = true;
+          app.stair_rail_t = false;
+          app.stair_rail_b = false;
+        } else {
+          app.stair_rail_l = false;
+          app.stair_rail_r = false;
+          app.stair_rail_t = true;
+          app.stair_rail_b = true;
+        }
+      }
+      ImGui::Checkbox("Procedural join & landing", &app.stair_auto_join);
       stair_step_size_ui("tool_stair_step", &app.stair_step_size);
       ImGui::InputInt("Steps", &app.stair_steps, 1, 4);
       if (app.stair_steps < 1) app.stair_steps = 1;
@@ -2442,7 +2655,7 @@ static void ui_tool_options(EdApp &app) {
                            ? std::fabs(app.draft_rect_b.y - app.draft_rect_a.y)
                            : std::fabs(app.draft_rect_b.x - app.draft_rect_a.x);
           if (span > 0.5f) {
-            eff = (int)std::floor(span / app.stair_step_size);
+            eff = (int)std::round(span / app.stair_step_size);
             if (eff < 1) eff = 1;
             if (eff > 256) eff = 256;
             have_eff = true;
@@ -2738,6 +2951,9 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (floor_combo("Floor", &o->floor, app.proj)) app.editing_inspector = true;
     if (ImGui::DragFloat("Label X", &o->label_x, 1.0f)) app.editing_inspector = true;
     if (ImGui::DragFloat("Label Y", &o->label_y, 1.0f)) app.editing_inspector = true;
+    if (room_label_size_ui("insp_room_label_size", &o->label_size)) {
+      app.editing_inspector = true;
+    }
     if (ImGui::Checkbox("Initially revealed", &o->initially_revealed)) app.editing_inspector = true;
     if (ImGui::Checkbox("Outline only", &o->outline_only)) app.editing_inspector = true;
     const char *cm[3] = { "Auto", "Blue Completed", "Red Searching" };
@@ -2764,6 +2980,26 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     }
     ImGui::TextDisabled("Poly vertices: %d  Holes: %d", (int)o->poly.size(),
                         (int)o->holes.size());
+    int curve_count = 0;
+    for (size_t ci = 0;
+         ci < o->poly.size() && ci < o->poly_curves.size(); ci++) {
+      if (o->poly_curves[ci].active) curve_count++;
+    }
+    ImGui::Text("Curved Edges: %d", curve_count);
+    ImGui::SameLine();
+    if (curve_count > 0) {
+      if (ImGui::SmallButton("Flatten All Curves")) {
+        app.proj.push_undo();
+        std::vector<Vec2> flat;
+        ed_room_flatten_poly(*o, flat);
+        if (flat.size() >= 3) {
+          o->poly = flat;
+          o->poly_curves.clear();
+        }
+      }
+    } else {
+      ImGui::TextDisabled("Flatten All Curves");
+    }
   } else if (kind == OBJ_WALL) {
     EdWall *o = find_uid(app.proj.walls, uid);
     if (!o) return;
@@ -2790,7 +3026,10 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (ImGui::DragFloat("X", &o->x, 1.0f)) app.editing_inspector = true;
     if (ImGui::DragFloat("Y", &o->y, 1.0f)) app.editing_inspector = true;
     if (ImGui::Checkbox("Horizontal", &o->horizontal)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Width", &o->width, 0.5f, 4.0f, 400.0f, "%.1f px")) app.editing_inspector = true;
+    if (door_width_ui("insp_door_width", &o->width)) app.editing_inspector = true;
+    if (door_thickness_ui("insp_door_thickness", &o->thickness)) {
+      app.editing_inspector = true;
+    }
     static const char *states[3] = { "White Unknown", "Red Locked", "Blue Unlocked" };
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::Combo("Init state", &o->init_state, states, 3)) app.editing_inspector = true;
@@ -2819,19 +3058,36 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) app.editing_inspector = true;
     if (ImGui::DragFloat("X1", &o->x1, 1.0f)) app.editing_inspector = true;
     if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) app.editing_inspector = true;
-    if (ImGui::Checkbox("Vertical run", &o->vertical_run)) app.editing_inspector = true;
-    if (stair_step_size_ui("insp_stair_step", &o->step_size)) {
-      app.editing_inspector = true;
+    if (ImGui::Checkbox("Is Landing", &o->is_landing)) app.editing_inspector = true;
+    if (!o->is_landing) {
+      if (ImGui::Checkbox("Vertical run", &o->vertical_run)) {
+        if (o->step_size > 0.5f) {
+          ed_stair_update_step_count_from_size(*o);
+        }
+        app.editing_inspector = true;
+      }
+      if (stair_step_size_ui("insp_stair_step", &o->step_size)) {
+        if (o->step_size > 0.5f) {
+          ed_stair_update_step_count_from_size(*o);
+        }
+        app.editing_inspector = true;
+      }
+      if (ImGui::InputInt("Steps", &o->step_count, 1, 4)) {
+        if (o->step_count < 1) o->step_count = 1;
+        if (o->step_count > 256) o->step_count = 256;
+        if (o->step_size > 0.5f) {
+          ed_stair_resize_run_for_steps(*o);
+        }
+        app.editing_inspector = true;
+      }
+      if (o->step_size > 0.5f) {
+        ImGui::TextDisabled("Effective steps: %d", ed_stair_tread_count(*o));
+      }
+      static const char *fades[3] = { "-1", "0", "+1" };
+      int fs = o->fade_dir + 1; if (fs < 0) fs = 0; if (fs > 2) fs = 2;
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::Combo("Fade dir", &fs, fades, 3)) { o->fade_dir = fs - 1; app.editing_inspector = true; }
     }
-    if (ImGui::InputInt("Steps", &o->step_count, 1, 4)) app.editing_inspector = true;
-    if (o->step_count < 1) o->step_count = 1;
-    if (o->step_size > 0.5f) {
-      ImGui::TextDisabled("Effective steps: %d", ed_stair_tread_count(*o));
-    }
-    static const char *fades[3] = { "-1", "0", "+1" };
-    int fs = o->fade_dir + 1; if (fs < 0) fs = 0; if (fs > 2) fs = 2;
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("Fade dir", &fs, fades, 3)) { o->fade_dir = fs - 1; app.editing_inspector = true; }
     if (ImGui::Checkbox("Rail L", &o->rail_l)) app.editing_inspector = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Rail R", &o->rail_r)) app.editing_inspector = true;
@@ -3750,12 +4006,20 @@ static void ui_status_bar(EdApp &app, float fb_w, float fb_h) {
   for (const auto &o : app.proj.stairs) if (o.floor == app.cur_floor) ns++;
   for (const auto &o : app.proj.items) if (o.floor == app.cur_floor) ni++;
   for (const auto &o : app.proj.walls) if (o.floor == app.cur_floor) nw++;
+  const char *short_hint = tool_short_hint(app.tool);
+  if (app.tool == TOOL_ROOM_POLY) {
+    if (app.draft_awaiting_ctrl) {
+      short_hint = "click curve bulge [C] toggle";
+    } else if (app.draft_curve_mode) {
+      short_hint = "click endpoint, then bulge. [C] toggle";
+    }
+  }
   char buf[512];
   snprintf(buf, sizeof(buf),
            "4K Cursor: (%.0f, %.0f)   Zoom: %.0f%%   Tool: %s (%s)   Undo: %d   "
            "Floor %d: Rooms %d Walls %d Doors %d Stairs %d Items %d Links %d",
            app.cursor_world_x, app.cursor_world_y, app.zoom * 100.0f,
-           tool_name(app.tool), tool_short_hint(app.tool),
+           tool_name(app.tool), short_hint,
            (int)app.proj.undo_stack.size(),
            app.cur_floor, nr, nw, nd, ns, ni, (int)app.proj.links.size());
   ImGui::TextUnformatted(buf);

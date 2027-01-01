@@ -958,13 +958,17 @@ float r_font_line_height(FontId f) {
   return s_fonts[f].line_h;
 }
 
-static float text_draw_impl(FontId f, float x, float y, IrColor c, IrAlign align,
-                            const char *text, bool shadow) {
+static float text_draw_impl_scaled(FontId f, float x, float y, float scale,
+                                   IrColor c, IrAlign align, const char *text,
+                                   bool shadow) {
   if (!s_fonts_ready || !text || f < 0 || f >= FONT_COUNT) {
     return 0.0f;
   }
+  if (scale <= 0.001f) {
+    scale = 1.0f;
+  }
   const FontFace *face = &s_fonts[f];
-  float total_w = r_text_width(f, text);
+  float total_w = r_text_width(f, text) * scale;
   float base_x = x;
   if (align == IR_ALIGN_CENTER) {
     base_x = x - total_w * 0.5f;
@@ -973,7 +977,6 @@ static float text_draw_impl(FontId f, float x, float y, IrColor c, IrAlign align
   }
   base_x = floorf(base_x + 0.5f);
   float line_y = floorf(y + 0.5f);
-  float max_w = 0.0f;
 
   for (int pass = 0; pass < 2; pass++) {
     if (pass == 0 && !shadow) {
@@ -987,7 +990,7 @@ static float text_draw_impl(FontId f, float x, float y, IrColor c, IrAlign align
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
       int ch = *p;
       if (ch == '\n') {
-        cur_y += face->line_h * 1.12f;
+        cur_y += face->line_h * 1.12f * scale;
         pen_x = base_x;
         prev = -1;
         continue;
@@ -997,29 +1000,37 @@ static float text_draw_impl(FontId f, float x, float y, IrColor c, IrAlign align
       }
       int ci = ch - FIRST_CHAR;
       if (prev >= 0) {
-        pen_x += s_kern[f][prev][ci];
+        pen_x += s_kern[f][prev][ci] * scale;
       }
       const FontGlyph *gl = &face->glyphs[ci];
       if (gl->has_bitmap) {
-        float gx = floorf(pen_x + gl->xoff + 0.5f) + off;
-        float gy = floorf(cur_y + face->ascent + gl->yoff + 0.5f) + off;
+        float gw = gl->w * scale;
+        float gh = gl->h * scale;
+        float gx = floorf(pen_x + gl->xoff * scale + 0.5f) + off;
+        float gy =
+            floorf(cur_y + face->ascent * scale + gl->yoff * scale + 0.5f) +
+            off;
         float u0 = (float)gl->ax / (float)ATLAS_W;
         float v0 = (float)gl->ay / (float)ATLAS_H;
         float u1 = (float)(gl->ax + (int)(gl->w * 2.0f + 0.5f)) / (float)ATLAS_W;
         float v1 = (float)(gl->ay + (int)(gl->h * 2.0f + 0.5f)) / (float)ATLAS_H;
         emit_vtx(gx, gy, u0, v0, col);
-        emit_vtx(gx + gl->w, gy, u1, v0, col);
-        emit_vtx(gx + gl->w, gy + gl->h, u1, v1, col);
+        emit_vtx(gx + gw, gy, u1, v0, col);
+        emit_vtx(gx + gw, gy + gh, u1, v1, col);
         emit_vtx(gx, gy, u0, v0, col);
-        emit_vtx(gx + gl->w, gy + gl->h, u1, v1, col);
-        emit_vtx(gx, gy + gl->h, u0, v1, col);
+        emit_vtx(gx + gw, gy + gh, u1, v1, col);
+        emit_vtx(gx, gy + gh, u0, v1, col);
       }
-      pen_x += gl->xadv;
+      pen_x += gl->xadv * scale;
       prev = ci;
     }
   }
-  (void)max_w;
   return total_w;
+}
+
+static float text_draw_impl(FontId f, float x, float y, IrColor c,
+                            IrAlign align, const char *text, bool shadow) {
+  return text_draw_impl_scaled(f, x, y, 1.0f, c, align, text, shadow);
 }
 
 float r_text(FontId f, float x, float y, IrColor c, const char *text) {
@@ -1029,6 +1040,16 @@ float r_text(FontId f, float x, float y, IrColor c, const char *text) {
 float r_text_align(FontId f, float x, float y, IrColor c, IrAlign align,
                    const char *text) {
   return text_draw_impl(f, x, y, c, align, text, false);
+}
+
+float r_text_scaled(FontId f, float x, float y, float scale, IrColor c,
+                    const char *text) {
+  return text_draw_impl_scaled(f, x, y, scale, c, IR_ALIGN_LEFT, text, false);
+}
+
+float r_text_align_scaled(FontId f, float x, float y, float scale, IrColor c,
+                          IrAlign align, const char *text) {
+  return text_draw_impl_scaled(f, x, y, scale, c, align, text, false);
 }
 
 float r_text_shadow(FontId f, float x, float y, IrColor c, IrAlign align,

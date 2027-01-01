@@ -595,6 +595,7 @@ typedef struct CStair {
   float x0, y0, x1, y1; /* 4K px */
   bool vertical_run;
   bool rail_l, rail_r, rail_t, rail_b;
+  bool is_landing;
   bool has_transition;
   int target_floor;
   int trans_dir;
@@ -813,6 +814,60 @@ static int parse_rooms(Ctx *c, const JVal *root) {
       free(poly);
       continue;
     }
+    const JVal *curves = jv_get(v, "poly_curves");
+    if (curves && curves->type == J_ARR && curves->nitem > 0) {
+      bool *cactive = (bool *)calloc((size_t)npoly, sizeof(bool));
+      CPt *cctrl = (CPt *)calloc((size_t)npoly, sizeof(CPt));
+      bool any = false;
+      if (cactive && cctrl) {
+        int lim = curves->nitem < npoly ? curves->nitem : npoly;
+        for (int ci = 0; ci < lim; ci++) {
+          const JVal *cv = curves->items[ci];
+          if (cv && cv->type == J_ARR && cv->nitem >= 2 &&
+              cv->items[0] && cv->items[1] &&
+              cv->items[0]->type == J_NUM &&
+              cv->items[1]->type == J_NUM) {
+            cactive[ci] = true;
+            cctrl[ci].x = (float)cv->items[0]->num;
+            cctrl[ci].y = (float)cv->items[1]->num;
+            any = true;
+          }
+        }
+        if (any) {
+          CPt *flat = (CPt *)malloc((size_t)npoly * 16u * sizeof(CPt));
+          if (flat) {
+            int fn = 0;
+            for (int pi = 0; pi < npoly; pi++) {
+              CPt p0 = poly[pi];
+              CPt p1 = poly[(pi + 1) % npoly];
+              if (cactive[pi]) {
+                CPt c = cctrl[pi];
+                for (int si = 0; si < 16; si++) {
+                  float t = (float)si / 16.0f;
+                  float u = 1.0f - t;
+                  flat[fn].x = u * u * p0.x + 2.0f * u * t * c.x +
+                               t * t * p1.x;
+                  flat[fn].y = u * u * p0.y + 2.0f * u * t * c.y +
+                               t * t * p1.y;
+                  fn++;
+                }
+              } else {
+                flat[fn++] = p0;
+              }
+            }
+            if (fn >= 3) {
+              free(poly);
+              poly = flat;
+              npoly = fn;
+              flat = NULL;
+            }
+            free(flat);
+          }
+        }
+      }
+      free(cactive);
+      free(cctrl);
+    }
     int widx = w->room_count;
     Room *r = &w->rooms[widx];
     memset(r, 0, sizeof(*r));
@@ -824,6 +879,7 @@ static int parse_rooms(Ctx *c, const JVal *root) {
     float sc = floor_scale_of(w, fl);
     r->label_x = (lx - kPxOx) / sc;
     r->label_y = (ly - kPxOy) / sc;
+    r->label_size = (float)jv_num(v, "label_size", 0.0);
     r->floor = (FloorId)fl;
     r->initially_revealed = jv_bool(v, "initially_revealed", true);
     r->outline_only = jv_bool(v, "outline_only", false);
@@ -980,6 +1036,11 @@ static void parse_doors(Ctx *c, const JVal *root) {
       wpx = 24.0f;
     }
     d->width = wpx / sc;
+    float thpx = (float)jv_num(v, "thickness", 8.0);
+    if (thpx <= 0.1f) {
+      thpx = 8.0f;
+    }
+    d->thickness = thpx / sc;
     int st = jv_int(v, "init_state", 0);
     if (st < 0) st = 0;
     if (st > 2) st = 2;
@@ -1098,6 +1159,7 @@ static void parse_stairs(Ctx *c, const JVal *root) {
     s->rail_r = jv_bool(v, "rail_r", false);
     s->rail_t = jv_bool(v, "rail_t", false);
     s->rail_b = jv_bool(v, "rail_b", false);
+    s->is_landing = jv_bool(v, "is_landing", false);
     s->handrail = s->rail_l || s->rail_r || s->rail_t || s->rail_b;
     w->stair_count++;
 
@@ -1154,6 +1216,7 @@ static void parse_stairs(Ctx *c, const JVal *root) {
     cs.rail_r = s->rail_r;
     cs.rail_t = s->rail_t;
     cs.rail_b = s->rail_b;
+    cs.is_landing = s->is_landing;
     cs.has_transition = has_trans;
     cs.target_floor = target;
     cs.trans_dir = tdir;

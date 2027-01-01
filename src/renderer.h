@@ -112,6 +112,10 @@ float r_font_line_height(FontId f);
 float r_text(FontId f, float x, float y, IrColor c, const char *text);
 float r_text_align(FontId f, float x, float y, IrColor c, IrAlign align,
                    const char *text);
+float r_text_scaled(FontId f, float x, float y, float scale, IrColor c,
+                    const char *text);
+float r_text_align_scaled(FontId f, float x, float y, float scale, IrColor c,
+                          IrAlign align, const char *text);
 /* Same as r_text_align with a subtle 1px dark drop shadow. */
 float r_text_shadow(FontId f, float x, float y, IrColor c, IrAlign align,
                     const char *text);

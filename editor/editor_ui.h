@@ -25,6 +25,8 @@ enum EdDragMode {
 enum EdHandleKind {
   ED_HANDLE_NONE = 0,
   ED_HANDLE_ROOM_VERT,
+  ED_HANDLE_ROOM_CURVE_CTRL,
+  ED_HANDLE_ROOM_EDGE_MID,
   ED_HANDLE_WALL_P0,
   ED_HANDLE_WALL_P1,
   ED_HANDLE_WALL_CTRL,
@@ -70,7 +72,8 @@ struct EdApp {
 
   int door_init_state = 0;
   int door_mark = 0;
-  float door_width = 24.0f;
+  float door_width = 23.0f;
+  float door_thickness = 8.0f;
   float door_reveal_radius = 50.0f;
   bool door_auto_unlock = false;
   int door_required_item = ITEM_NONE;
@@ -79,10 +82,11 @@ struct EdApp {
   int stair_steps = 12;
   float stair_step_size = 0.0f;
   int stair_fade_dir = 1;
-  bool stair_rail_l = false;
-  bool stair_rail_r = false;
+  bool stair_rail_l = true;
+  bool stair_rail_r = true;
   bool stair_rail_t = false;
   bool stair_rail_b = false;
+  bool stair_auto_join = true;
   bool stair_has_transition = false;
   int stair_target_floor = 0;
   int stair_trans_dir = 0;
@@ -107,6 +111,7 @@ struct EdApp {
   bool new_room_auto_walls = true;
   bool new_room_outline_only = false;
   bool new_room_auto_union = false;
+  float new_room_label_size = 0.0f;
 
   /* UI state */
   int right_tab = 0; /* 0=Inspector, 1=Outliner */
@@ -143,6 +148,11 @@ struct EdApp {
 
   /* Composite/ghost drafts */
   std::vector<Vec2> draft_pts;
+  std::vector<EdCurveCtrl> draft_curves;
+  bool draft_curve_mode = false;
+  bool draft_awaiting_ctrl = false;
+  bool draft_closing_curve = false;
+  Vec2 draft_curve_end;
   bool draft_has_rect = false;
   Vec2 draft_rect_a;
   Vec2 draft_rect_b;
