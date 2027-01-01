@@ -4,24 +4,38 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ROOM_COUNT 71
-#define DOOR_COUNT 75
+#define ROOM_COUNT 77
+#define DOOR_COUNT 72
 #define WORLD_ITEM_COUNT 137
 #define FACILITY_COUNT 11
 #define WORLD_FILE_COUNT 15
 #define CONTAINER_COUNT 26
-#define STAIR_COUNT 32
-#define STAIR_LINK_COUNT 26
-#define PORTAL_COUNT 16
-#define EXTRA_WALL_COUNT 95
-#define WINDOW_COUNT 7
+#define STAIR_COUNT 36
+#define STAIR_LINK_COUNT 28
+#define PORTAL_COUNT 14
+#define WINDOW_COUNT 6
 #define PUZZLE_COUNT 26
 
-#define MAX_ROOM_RECTS 16
-#define MAX_ROOM_WALLS 128
-#define MAX_ROOM_ARCS 4
-#define MAX_FLOOR_WALLS 2048
+#define MAX_FLOOR_WALLS 4096
 #define MAX_WORLD_FILES 20
+
+#define PLAYER_START_X 26.18f
+#define PLAYER_START_Y 385.45f
+#define GARAGE_EXIT_Y  160.00f
+
+#define ROOM_WEST_COURTYARD     0
+#define ROOM_PARKING_GARAGE     31
+#define ROOM_PRIVATE_COLLECTION 49
+
+#define DOOR_COURTYARD           0
+#define DOOR_EAST_OFFICE_CHAIN   4
+#define DOOR_GARAGE_EXIT         28
+#define DOOR_ROOF_FIRE           46
+#define DOOR_POWER_PANEL_GATE    50
+#define DOOR_ARMORY              56
+#define DOOR_STEAM_BARRIER       59
+#define DOOR_C4_MAIDEN           63
+#define DOOR_LIBRARY_BRIDGE      64
 
 static inline float ir_clampf(float v, float a, float b) {
   return v < a ? a : (v > b ? b : v);
@@ -50,10 +64,11 @@ typedef enum FloorId {
   FLOOR_1F = 1,
   FLOOR_2F = 2,
   FLOOR_3F = 3,
-  FLOOR_UG_LOWER = 4,
-  FLOOR_UG_MIDDLE = 5,
-  FLOOR_UG_UPPER = 6,
-  FLOOR_COUNT = 7
+  FLOOR_4F = 4,
+  FLOOR_UG_LOWER = 5,
+  FLOOR_UG_MIDDLE = 6,
+  FLOOR_UG_UPPER = 7,
+  FLOOR_COUNT = 8
 } FloorId;
 
 static inline AreaId floor_area(FloorId f) {
@@ -184,19 +199,25 @@ typedef enum PuzzleKind {
   PUZ_VALVE
 } PuzzleKind;
 
-typedef struct Rect {
-  float x0, y0, x1, y1;
-} Rect;
-
 typedef struct WallSeg {
   float x0, y0, x1, y1;
   int8_t inward;
 } WallSeg;
 
-typedef struct ArcSeg {
-  float cx, cy, r;
-  float a0, a1; /* radians, +Y down */
-} ArcSeg;
+#define WALL_SOLID        1u
+#define WALL_VISUAL       2u
+#define WALL_OUTLINE_ONLY 4u
+#define WALL_VIGNETTE     8u
+
+typedef struct MapTri {
+  float x0, y0, x1, y1, x2, y2;
+} MapTri;
+
+typedef struct MapWall {
+  float x0, y0, x1, y1;
+  float nx, ny;
+  uint8_t flags;
+} MapWall;
 
 typedef struct Gap {
   bool horiz; /* true: horizontal line y=pos, x in [a0,a1] */
@@ -211,15 +232,10 @@ typedef struct Room {
   float label_x, label_y;
   FloorId floor;
   bool initially_revealed;
-  int nrects;
-  Rect rects[MAX_ROOM_RECTS];
+  bool outline_only;
+  int tri_start, tri_count;
+  int wall_start, wall_count;
   float bx0, by0, bx1, by1;
-  int nwalls;
-  WallSeg walls[MAX_ROOM_WALLS];
-  int nrender;
-  WallSeg render_walls[MAX_ROOM_WALLS];
-  int narcs;
-  ArcSeg arcs[MAX_ROOM_ARCS];
   /* dynamic state */
   bool revealed;
   float reveal;
@@ -332,12 +348,6 @@ typedef struct PortalSpot {
   int lock_flag; /* 0 = always open, 1 = requires goddess_open, 2 = requires elevator_powered */
 } PortalSpot;
 
-typedef struct ExtraWall {
-  FloorId floor;
-  int room_id; /* visibility + reveal alpha */
-  WallSeg seg;
-} ExtraWall;
-
 typedef struct WindowSpot {
   float x, y;
   FloorId floor;
@@ -396,7 +406,6 @@ typedef struct World {
   StairGraphic stairs[STAIR_COUNT];
   StairLink stair_links[STAIR_LINK_COUNT];
   PortalSpot portals[PORTAL_COUNT];
-  ExtraWall extra_walls[EXTRA_WALL_COUNT];
   WindowSpot windows[WINDOW_COUNT];
   PuzzleSpot puzzles[PUZZLE_COUNT];
 } World;
@@ -410,6 +419,8 @@ int file_def_count(void);
 
 /* World setup */
 void world_init(World *w);
+const MapTri *world_map_tris(int *out_count);
+const MapWall *world_map_walls(int *out_count);
 
 /* Collision helpers */
 int world_room_at(const World *w, FloorId floor, float x, float y);
