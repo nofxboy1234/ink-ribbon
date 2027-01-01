@@ -42,6 +42,8 @@ static bool s_windowed = false;
 static char s_trace_path[1024];
 static char s_script_path[1024];
 static char s_screenshot_dir[1024];
+static char s_level_path[1024];
+static bool s_builtin_flag = false;
 
 /* ------------------------------------------------------------------ */
 /* Input state                                                         */
@@ -548,7 +550,8 @@ static void trace_write_snapshot(void) {
     return;
   }
   const char *room = "None";
-  if (s_game.current_room >= 0 && s_game.current_room < ROOM_COUNT) {
+  if (s_game.current_room >= 0 &&
+      s_game.current_room < s_game.world.room_count) {
     room = s_game.world.rooms[s_game.current_room].name;
   }
   float lh = 1080.0f;
@@ -589,7 +592,8 @@ static void trace_write_snapshot(void) {
           game_save_count(&s_game),
           floor_name(s_game.view_floor),
           (double)s_game.cursor_alpha, files,
-          (int)s_game.world.doors[4].state,
+          s_game.world.door_count > 4
+              ? (int)s_game.world.doors[4].state : 0,
           s_game.inv_capacity, s_game.boards_used, s_game.puzzles_solved);
   fflush(s_trace_file);
 }
@@ -876,9 +880,15 @@ sapp_desc sokol_main(int argc, char *argv[]) {
   s_trace_path[0] = '\0';
   s_script_path[0] = '\0';
   s_screenshot_dir[0] = '\0';
+  s_level_path[0] = '\0';
+  s_builtin_flag = false;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--windowed") == 0) {
       s_windowed = true;
+    } else if (strcmp(argv[i], "--builtin") == 0) {
+      s_builtin_flag = true;
+    } else if (strcmp(argv[i], "--level") == 0 && i + 1 < argc) {
+      snprintf(s_level_path, sizeof(s_level_path), "%s", argv[++i]);
     } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
       snprintf(s_trace_path, sizeof(s_trace_path), "%s", argv[++i]);
     } else if (strcmp(argv[i], "--input-script") == 0 && i + 1 < argc) {
@@ -886,6 +896,27 @@ sapp_desc sokol_main(int argc, char *argv[]) {
     } else if (strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc) {
       snprintf(s_screenshot_dir, sizeof(s_screenshot_dir), "%s", argv[++i]);
     }
+  }
+  bool custom_active = false;
+  const char *default_custom = "assets/custom_level.json";
+  if (s_level_path[0] != '\0') {
+    FILE *lf = fopen(s_level_path, "rb");
+    if (lf) {
+      fclose(lf);
+      custom_active = true;
+    }
+    world_set_custom_level_path(s_level_path);
+  } else if (!s_builtin_flag) {
+    FILE *lf = fopen(default_custom, "rb");
+    if (lf) {
+      fclose(lf);
+      world_set_custom_level_path(default_custom);
+      custom_active = true;
+    } else {
+      world_set_custom_level_path(NULL);
+    }
+  } else {
+    world_set_custom_level_path(NULL);
   }
   sapp_desc desc = {0};
   desc.init_cb = app_init;
@@ -898,6 +929,7 @@ sapp_desc sokol_main(int argc, char *argv[]) {
   desc.swap_interval = 1;
   desc.high_dpi = true;
   desc.fullscreen = !s_windowed;
-  desc.window_title = "Ink Ribbon";
+  desc.window_title = custom_active ? "Ink Ribbon - Custom Level"
+                                    : "Ink Ribbon";
   return desc;
 }

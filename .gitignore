@@ -9,6 +9,9 @@ editor/*.d
 # Runtime save data and test artifacts
 saves.dat
 saves_slot_*.bin
+saves_custom.dat
+saves_custom_slot_*.bin
+.playtest_level.json
 .test/
 .ref_frames/
 

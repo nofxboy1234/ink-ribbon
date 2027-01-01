@@ -35,8 +35,8 @@
 
 static char s_wrap_lines[FILE_WRAP_MAX][FILE_LINE_LEN];
 
-static int wrap_file_body(int file_id) {
-  const FileDef *fd = file_def(file_id);
+static int wrap_file_body(const World *w, int file_id) {
+  const FileDef *fd = world_file_def(w, file_id);
   if (!fd) {
     return 0;
   }
@@ -110,8 +110,8 @@ static int wrap_file_body(int file_id) {
   return n;
 }
 
-int ui_file_page_count(int file_id) {
-  int n = wrap_file_body(file_id);
+int ui_file_page_count(const World *w, int file_id) {
+  int n = wrap_file_body(w, file_id);
   int pages = (n + FILE_LINES_PER_PAGE - 1) / FILE_LINES_PER_PAGE;
   return pages < 1 ? 1 : pages;
 }
@@ -1033,7 +1033,7 @@ static void submit_map_blueprint(const Game *g, const MapView *m) {
   mp.map_w = ww * m->z;
   mp.map_h = wh * m->z;
   mp.enabled = r_has_floor_blueprint((int)vf);
-  for (int i = 0; i < ROOM_COUNT && i + 1 < R_MAP_MAX_ROOMS; i++) {
+  for (int i = 0; i < g->world.room_count && i + 1 < R_MAP_MAX_ROOMS; i++) {
     const Room *r = &g->world.rooms[i];
     int slot = (i + 1) * 4;
     mp.room_state[slot + 0] = r->revealed ? r->reveal : 0.0f;
@@ -1092,9 +1092,13 @@ static void draw_map_door(const Game *g, const MapView *m, const Door *d) {
       d->state == DOOR_UNLOCKED) {
     return;
   }
+  if (d->room_a < 0 || d->room_a >= g->world.room_count) {
+    return;
+  }
   const Room *ra_room = &g->world.rooms[d->room_a];
   const Room *rb_room =
-      d->room_b >= 0 ? &g->world.rooms[d->room_b] : NULL;
+      (d->room_b >= 0 && d->room_b < g->world.room_count)
+          ? &g->world.rooms[d->room_b] : NULL;
   float ra = room_door_alpha(ra_room);
   float rb = rb_room ? room_door_alpha(rb_room) : 0.0f;
   float a = ra > rb ? ra : rb;
@@ -1331,7 +1335,25 @@ static void draw_portal_icon(const PortalSpot *pt, const Game *g,
       r_line(cx - half_w, ry, cx + half_w, ry, th, white);
     }
   } else if (pt->kind == PORTAL_ELEVATOR) {
-    /* Elevator shafts are drawn natively as architectural walls. */
+    if (g->world.is_custom && pt->w > 0.0f && pt->h > 0.0f) {
+      float ww = fmaxf(8.0f, pt->w * m->z);
+      float hh = fmaxf(8.0f, pt->h * m->z);
+      float x0 = cx - ww * 0.5f;
+      float y0 = cy - hh * 0.5f;
+      float x1 = cx + ww * 0.5f;
+      float y1 = cy + hh * 0.5f;
+      r_rect(x0, y0, ww, hh, ir_hex(0x080c0f, 0.72f * a));
+      float th = ir_clampf(0.95f * m->z, 1.6f, 4.0f);
+      IrColor edge = ir_hex(0xe0e0d4, 0.96f * a);
+      r_rect_outline(x0, y0, ww, hh, th, edge);
+      r_line(x0, y0, x1, y1, th * 0.85f, edge);
+      r_line(x1, y0, x0, y1, th * 0.85f, edge);
+      float inset = fminf(ww, hh) * 0.12f;
+      r_rect_outline(x0 + inset, y0 + inset,
+                     ww - 2.0f * inset, hh - 2.0f * inset,
+                     th * 0.45f, ir_hex(0xe0e0d4, 0.58f * a));
+    }
+    /* Built-in elevator shafts are drawn natively as architectural walls. */
     return;
   } else {
     float r = s * 0.74f;
@@ -1548,6 +1570,24 @@ static const char *floor_short_name(FloorId f) {
   }
 }
 
+static const char *floor_display_name(const Game *g, FloorId f) {
+  if (g->world.is_custom && (int)f >= 0 && (int)f < FLOOR_COUNT &&
+      g->world.floor_names[(int)f][0] != '\0') {
+    return g->world.floor_names[(int)f];
+  }
+  return floor_short_name(f);
+}
+
+static bool floor_visible_for_hud(const Game *g, FloorId f) {
+  if (!g->floor_discovered[f]) {
+    return false;
+  }
+  if (g->world.is_custom && !g->world.floor_has_content[f]) {
+    return false;
+  }
+  return true;
+}
+
 static void draw_buff_badge(float x, float y) {
   const float s = 44.0f;
   r_round_rect(x - 4.0f, y - 4.0f, s + 8.0f, s + 8.0f, 5.0f,
@@ -1637,25 +1677,26 @@ static void draw_callout(const Game *g, const MapView *m) {
 
   const char *name = NULL;
   if (g->near_kind == NEAR_ITEM && g->near_index >= 0 &&
-      g->near_index < WORLD_ITEM_COUNT) {
+      g->near_index < g->world.item_count) {
     const ItemDef *d = item_def(g->world.items[g->near_index].item);
     if (d) {
       name = d->name;
     }
   } else if (g->near_kind == NEAR_FILE && g->near_index >= 0 &&
-             g->near_index < WORLD_FILE_COUNT) {
+             g->near_index < g->world.file_count) {
     const FileDef *fd =
-        file_def(g->world.world_files[g->near_index].file_id);
+        world_file_def(&g->world, g->world.world_files[g->near_index].file_id);
     if (fd) {
       name = fd->title;
     }
   } else if (g->near_kind == NEAR_CONTAINER && g->near_index >= 0 &&
-             g->near_index < CONTAINER_COUNT) {
+             g->near_index < g->world.container_count) {
     name = g->world.containers[g->near_index].name;
   } else if (g->near_kind == NEAR_PORTAL && g->near_index >= 0 &&
-             g->near_index < PORTAL_COUNT) {
+             g->near_index < g->world.portal_count) {
     name = g->world.portals[g->near_index].label;
   } else if (g->near_kind == NEAR_DOOR &&
+             !g->world.is_custom &&
              g->near_index == DOOR_LIBRARY_BRIDGE) {
     name = "Broken Walkway";
   }
@@ -1706,7 +1747,7 @@ static void draw_map_hud(const Game *g, const MapView *m) {
   int norder = view_area == AREA_RPD ? 5 : 3;
   int nfloors = 0;
   for (int i = 0; i < norder; i++) {
-    if (g->floor_discovered[floor_order[i]]) {
+    if (floor_visible_for_hud(g, floor_order[i])) {
       nfloors++;
     }
   }
@@ -1717,21 +1758,21 @@ static void draw_map_hud(const Game *g, const MapView *m) {
     int idx = 0;
     for (int i = 0; i < norder; i++) {
       FloorId fl = floor_order[i];
-      if (!g->floor_discovered[fl]) {
+      if (!floor_visible_for_hud(g, fl)) {
         continue;
       }
       float y = ystart + (float)idx * 48.0f;
       float pulse = (g->floor_flash_t > 0.0f && g->floor_flash_to == fl)
                         ? g->floor_flash_t : 0.0f;
-      draw_floor_box(bx, y, bw, bh, floor_short_name(fl), g->view_floor == fl,
-                     pulse);
+      draw_floor_box(bx, y, bw, bh, floor_display_name(g, fl),
+                     g->view_floor == fl, pulse);
       idx++;
     }
     if (g->floor_flash_t > 0.0f) {
       char txt[32];
       snprintf(txt, sizeof(txt), "%s > %s",
-               floor_short_name(g->floor_flash_from),
-               floor_short_name(g->floor_flash_to));
+               floor_display_name(g, g->floor_flash_from),
+               floor_display_name(g, g->floor_flash_to));
       float a = ir_smoothstep(0.0f, 1.0f, g->floor_flash_t);
       r_text_shadow(F_SEMI_22, bx - 18.0f, ystart + 14.0f,
                     ir_hex(0xf4f4f0, a), IR_ALIGN_RIGHT, txt);
@@ -1807,8 +1848,9 @@ static void draw_cursor_reticle(const Game *g, float lw, float lh) {
          ir_hex(0xa5a5a5, 0.72f * g->cursor_alpha));
 }
 
-static const char *door_hover_label(const Door *d) {
-  if (d->id == DOOR_LIBRARY_BRIDGE && d->state != DOOR_UNLOCKED) {
+static const char *door_hover_label(const World *w, const Door *d) {
+  if (!w->is_custom && d->id == DOOR_LIBRARY_BRIDGE &&
+      d->state != DOOR_UNLOCKED) {
     return "Broken Walkway (2F Library)";
   }
   if (d->mark == DMARK_SHUTTER) return "Shutter";
@@ -1835,11 +1877,12 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
   FloorId vf = g->view_floor;
   float best_d2 = 18.0f * 18.0f + 0.001f;
   const char *label = NULL;
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < w->item_count; i++) {
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
-    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+    if (it->container_id >= 0 && it->container_id < w->container_count &&
         !w->containers[it->container_id].opened) continue;
+    if (it->room_id < 0 || it->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[it->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, it->x);
@@ -1851,9 +1894,10 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       if (d) label = d->name;
     }
   }
-  for (int i = 0; i < CONTAINER_COUNT; i++) {
+  for (int i = 0; i < w->container_count; i++) {
     const Container *c = &w->containers[i];
     if (c->opened || c->floor != vf) continue;
+    if (c->room_id < 0 || c->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[c->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float x0 = mv_sx(m, c->x0), y0 = mv_sy(m, c->y0);
@@ -1868,9 +1912,10 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       label = c->name;
     }
   }
-  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+  for (int i = 0; i < w->file_count; i++) {
     const WorldFile *wf = &w->world_files[i];
     if (wf->collected || wf->floor != vf) continue;
+    if (wf->room_id < 0 || wf->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[wf->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, wf->x);
@@ -1878,13 +1923,14 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     float d2 = dx * dx + dy * dy;
     if (d2 < best_d2) {
       best_d2 = d2;
-      const FileDef *fd = file_def(wf->file_id);
+      const FileDef *fd = world_file_def(w, wf->file_id);
       if (fd) label = fd->title;
     }
   }
-  for (int i = 0; i < FACILITY_COUNT; i++) {
+  for (int i = 0; i < w->facility_count; i++) {
     const Facility *fac = &w->facilities[i];
     if (fac->floor != vf) continue;
+    if (fac->room_id < 0 || fac->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[fac->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, fac->x);
@@ -1895,16 +1941,17 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       label = fac->type == FAC_ITEMBOX ? "Item Box" : "Typewriter";
     }
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     const Door *d = &w->doors[i];
     if (d->floor != vf) continue;
     if ((d->mark == DMARK_SHUTTER || d->mark == DMARK_HAZARD) &&
         d->state == DOOR_UNLOCKED) {
       continue;
     }
+    if (d->room_a < 0 || d->room_a >= w->room_count) continue;
     float ra = room_door_alpha(&w->rooms[d->room_a]);
     float rb = 0.0f;
-    if (d->room_b >= 0) {
+    if (d->room_b >= 0 && d->room_b < w->room_count) {
       rb = room_door_alpha(&w->rooms[d->room_b]);
     }
     float a = ra > rb ? ra : rb;
@@ -1914,12 +1961,13 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
     float d2 = dx * dx + dy * dy;
     if (d2 < best_d2) {
       best_d2 = d2;
-      label = door_hover_label(d);
+      label = door_hover_label(w, d);
     }
   }
-  for (int i = 0; i < WINDOW_COUNT; i++) {
+  for (int i = 0; i < w->window_count; i++) {
     const WindowSpot *win = &w->windows[i];
     if (win->floor != vf) continue;
+    if (win->room_id < 0 || win->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[win->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, win->x);
@@ -1930,9 +1978,10 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       label = win->boarded ? "Boarded Window" : "Window";
     }
   }
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < w->puzzle_count; i++) {
     const PuzzleSpot *p = &w->puzzles[i];
     if (p->solved || p->floor != vf) continue;
+    if (p->room_id < 0 || p->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[p->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, p->x);
@@ -1943,10 +1992,11 @@ static void draw_hover_tooltip(const Game *g, const MapView *m) {
       label = p->label ? p->label : "Puzzle";
     }
   }
-  for (int i = 0; i < PORTAL_COUNT; i++) {
+  for (int i = 0; i < w->portal_count; i++) {
     const PortalSpot *pt = &w->portals[i];
     if (pt->floor != vf) continue;
     if (pt->lock_flag == 1 && g->medallions_placed != 7) continue;
+    if (pt->room_id < 0 || pt->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[pt->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float dx = g->cursor_x - mv_sx(m, pt->x);
@@ -1992,6 +2042,41 @@ static void draw_container_map(const Container *c, const MapView *m,
   }
 }
 
+static void draw_custom_stairs(const Game *g, const MapView *m) {
+  const World *w = &g->world;
+  FloorId vf = g->view_floor;
+  for (int i = 0; i < w->stair_count; i++) {
+    const StairGraphic *s = &w->stairs[i];
+    if (s->floor != vf) continue;
+    if (s->room_id < 0 || s->room_id >= w->room_count) continue;
+    const Room *r = &w->rooms[s->room_id];
+    if (!r->revealed || r->reveal <= 0.45f) continue;
+    float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
+    float x0 = mv_sx(m, s->x0), x1 = mv_sx(m, s->x1);
+    float y0 = mv_sy(m, s->y0), y1 = mv_sy(m, s->y1);
+    if (x1 < x0) { float t = x0; x0 = x1; x1 = t; }
+    if (y1 < y0) { float t = y0; y0 = y1; y1 = t; }
+    int steps = s->lines > 0 ? s->lines : 12;
+    float th = ir_clampf(0.69f * m->z, 1.0f, 3.2f);
+    for (int k = 0; k < steps; k++) {
+      float along = ((float)k + 0.5f) / (float)steps;
+      float fade;
+      if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
+      else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
+      else fade = 0.72f - along * 0.34f;
+      fade = ir_clampf(fade, 0.10f, 1.0f);
+      IrColor c = ir_hex(0x5c5c53, fade * a);
+      if (s->vertical_run) {
+        float y = y0 + along * (y1 - y0);
+        r_line(x0, y, x1, y, th, c);
+      } else {
+        float x = x0 + along * (x1 - x0);
+        r_line(x, y0, x, y1, th, c);
+      }
+    }
+  }
+}
+
 static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   MapView m;
   m.z = g->zoom;
@@ -2004,34 +2089,40 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
 
   submit_map_blueprint(g, &m);
   draw_map_grid(g, &m);
+  if (w->is_custom) {
+    draw_custom_stairs(g, &m);
+  }
 
   /* Doors drawn flush over the GPU SDF architectural walls */
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     draw_map_door(g, &m, &w->doors[i]);
   }
 
   /* Boardable windows */
-  for (int i = 0; i < WINDOW_COUNT; i++) {
+  for (int i = 0; i < w->window_count; i++) {
     const WindowSpot *win = &w->windows[i];
     if (win->floor != vf) continue;
+    if (win->room_id < 0 || win->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[win->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_window_icon(win, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
   /* Containers */
-  for (int i = 0; i < CONTAINER_COUNT; i++) {
+  for (int i = 0; i < w->container_count; i++) {
     const Container *c = &w->containers[i];
     if (c->floor != vf) continue;
+    if (c->room_id < 0 || c->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[c->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_container_map(c, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
   /* Items */
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < w->item_count; i++) {
     const WorldItem *it = &w->items[i];
     if (it->collected || it->floor != vf) continue;
-    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+    if (it->container_id >= 0 && it->container_id < w->container_count &&
         !w->containers[it->container_id].opened) continue;
+    if (it->room_id < 0 || it->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[it->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
@@ -2045,9 +2136,10 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   }
 
   /* Facilities */
-  for (int i = 0; i < FACILITY_COUNT; i++) {
+  for (int i = 0; i < w->facility_count; i++) {
     const Facility *fac = &w->facilities[i];
     if (fac->floor != vf) continue;
+    if (fac->room_id < 0 || fac->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[fac->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     float a = ir_smoothstep(0.45f, 1.0f, r->reveal);
@@ -2055,32 +2147,35 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
   }
 
   /* Puzzle / landmark markers */
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < w->puzzle_count; i++) {
     const PuzzleSpot *p = &w->puzzles[i];
     if (p->floor != vf) continue;
+    if (p->room_id < 0 || p->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[p->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_puzzle_icon(p, g, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
 
   /* Portal icons (ladders / elevators / secret passage) */
-  for (int i = 0; i < PORTAL_COUNT; i++) {
+  for (int i = 0; i < w->portal_count; i++) {
     const PortalSpot *pt = &w->portals[i];
     if (pt->floor != vf) continue;
     if (pt->lock_flag == 1 && g->medallions_placed != 7) continue;
+    if (pt->room_id < 0 || pt->room_id >= w->room_count) continue;
     const Room *r = &w->rooms[pt->room_id];
     if (!r->revealed || r->reveal <= 0.45f) continue;
     draw_portal_icon(pt, g, &m, ir_smoothstep(0.45f, 1.0f, r->reveal));
   }
 
   /* Room labels (drawn over fills and icons for legibility) */
-  for (int i = 0; i < ROOM_COUNT; i++) {
+  for (int i = 0; i < w->room_count; i++) {
     const Room *r = &w->rooms[i];
     if (r->floor == vf) {
       draw_room_label(r, &m);
     }
   }
-  if (vf == FLOOR_2F && w->rooms[54].revealed) {
+  if (!w->is_custom && w->room_count > 54 && vf == FLOOR_2F &&
+      w->rooms[54].revealed) {
     Room armory = w->rooms[54];
     armory.label = "Armory";
     armory.label_x = 94.0f;
@@ -2299,14 +2394,14 @@ static void draw_files_screen(const Game *g, float lw, float lh) {
 
   int list[MAX_WORLD_FILES];
   int n = 0;
-  int nfiles = file_def_count();
+  int nfiles = world_file_def_count(&g->world);
   for (int i = 0; i < nfiles && n < MAX_WORLD_FILES; i++) {
     if (g->file_acquired[i]) list[n++] = i;
   }
   float x0 = 64.0f, y0 = 280.0f, row_h = 64.0f, w = 552.0f;
   for (int pos = 0; pos < n; pos++) {
     int fid = list[pos];
-    const FileDef *fd = file_def(fid);
+    const FileDef *fd = world_file_def(&g->world, fid);
     if (!fd) continue;
     bool sel = (fid == g->files_sel);
     float ry = y0 + (float)pos * row_h;
@@ -2337,13 +2432,13 @@ static void draw_files_screen(const Game *g, float lw, float lh) {
   }
   r_rect(646.0f, 280.0f, 1.0f, 660.0f, ir_hex(0xffffff, 0.18f));
 
-  const FileDef *fd = file_def(g->files_sel);
+  const FileDef *fd = n > 0 ? world_file_def(&g->world, g->files_sel) : NULL;
   if (fd) {
     r_text(F_SEMI_28, 690.0f, 274.0f, ir_hex(0xf4f4f0, 1.0f), fd->title);
     r_text(F_REG_16, 690.0f, 314.0f, ir_hex(0x8e908f, 1.0f), fd->location);
     r_rect_grad_h(690.0f, 344.0f, 1060.0f, 1.0f, ir_hex(0xffffff, 0.28f),
                   ir_hex(0xffffff, 0.04f));
-    int nlines = wrap_file_body(g->files_sel);
+    int nlines = wrap_file_body(&g->world, g->files_sel);
     int pages = (nlines + FILE_LINES_PER_PAGE - 1) / FILE_LINES_PER_PAGE;
     if (pages < 1) pages = 1;
     int page = g->files_page;
@@ -2561,7 +2656,7 @@ static void draw_pickup_screen(const Game *g, float lw, float lh) {
   r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.024f, 0.024f, 0.031f, 0.90f));
   r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
   draw_navbar(g, lw, 0);
-  if (g->pickup_item < 0 || g->pickup_item >= WORLD_ITEM_COUNT) {
+  if (g->pickup_item < 0 || g->pickup_item >= g->world.item_count) {
     return;
   }
   const WorldItem *it = &g->world.items[g->pickup_item];
@@ -2755,7 +2850,8 @@ static void draw_dial_screen(const Game *g, float lw, float lh) {
   r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.014f, 0.015f, 0.018f, 0.82f));
   r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
   const PuzzleSpot *p = NULL;
-  if (g->active_puzzle >= 0 && g->active_puzzle < PUZZLE_COUNT) {
+  if (g->active_puzzle >= 0 &&
+      g->active_puzzle < g->world.puzzle_count) {
     p = &g->world.puzzles[g->active_puzzle];
   }
   const float pw = 900.0f, ph = 650.0f;
@@ -2835,7 +2931,8 @@ static void draw_safe_screen(const Game *g, float lw, float lh) {
   r_rect(0.0f, 0.0f, lw, lh, ir_rgb(0.014f, 0.015f, 0.018f, 0.82f));
   r_set_global_alpha(ir_smoothstep(0.0f, 1.0f, g->ui_fade));
   const PuzzleSpot *p = NULL;
-  if (g->active_puzzle >= 0 && g->active_puzzle < PUZZLE_COUNT) {
+  if (g->active_puzzle >= 0 &&
+      g->active_puzzle < g->world.puzzle_count) {
     p = &g->world.puzzles[g->active_puzzle];
   }
   const float pw = 1060.0f, ph = 690.0f;
@@ -3033,7 +3130,7 @@ static void draw_complete_screen(const Game *g, float lw, float lh) {
                IR_ALIGN_CENTER, time_buf);
 
   int items = 0;
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < g->world.item_count; i++) {
     if (g->world.items[i].collected) {
       items++;
     }

@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 #include "imgui.h"
@@ -1228,9 +1230,61 @@ static void handle_right_click_tool(EdApp &app) {
   }
 }
 
+static void ed_set_status(EdApp &app, const char *msg) {
+  snprintf(app.status_msg, sizeof(app.status_msg), "%s", msg ? msg : "");
+  app.status_msg_timer = 4.0f;
+}
+
+static void launch_playtest(EdApp &app, bool windowed) {
+  if (app.playtest_pid > 0) {
+    int st = 0;
+    pid_t r = waitpid(app.playtest_pid, &st, WNOHANG);
+    if (r == app.playtest_pid) {
+      app.playtest_pid = -1;
+    } else {
+      ed_set_status(app, "Playtest already running");
+      return;
+    }
+  }
+  if (!ed_save_json(app.proj, ".playtest_level.json")) {
+    ed_set_status(app, "Failed to save .playtest_level.json");
+    return;
+  }
+  if (access("./ink-ribbon", X_OK) != 0) {
+    ed_set_status(app, "Game binary ./ink-ribbon not found — run 'make' first.");
+    return;
+  }
+  pid_t pid = fork();
+  if (pid < 0) {
+    ed_set_status(app, "Failed to launch playtest.");
+    return;
+  }
+  if (pid == 0) {
+    char *const argv[] = {
+      (char *)"./ink-ribbon",
+      (char *)"--level",
+      (char *)".playtest_level.json",
+      windowed ? (char *)"--windowed" : nullptr,
+      nullptr
+    };
+    execv("./ink-ribbon", argv);
+    _exit(127);
+  }
+  app.playtest_pid = pid;
+  ed_set_status(app, "Playtesting .playtest_level.json...");
+}
+
 static void process_hotkeys(EdApp &app) {
   ImGuiIO &io = ImGui::GetIO();
   if (io.WantTextInput || app.modal != 0) return;
+
+  if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+    if (io.KeyShift) {
+      app.playtest_windowed = !app.playtest_windowed;
+    }
+    launch_playtest(app, app.playtest_windowed);
+    return;
+  }
 
   if (ImGui::IsKeyPressed(ImGuiKey_P, false)) {
     if (io.KeyShift) {
@@ -3035,6 +3089,31 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
                                                : app.proj.current_path.c_str());
       }
       ImGui::Separator();
+      if (ImGui::MenuItem("Playtest Level [F5]")) {
+        launch_playtest(app, app.playtest_windowed);
+      }
+      if (ImGui::MenuItem("Windowed Playtest", nullptr,
+                          &app.playtest_windowed)) {
+      }
+      if (ImGui::MenuItem("Publish as Default Game Level (assets/custom_level.json)")) {
+        if (ed_save_json(app.proj, "assets/custom_level.json")) {
+          ed_set_status(app,
+                        "Published to assets/custom_level.json — run 'make run' to play");
+        } else {
+          ed_set_status(app, "Failed to publish assets/custom_level.json");
+        }
+      }
+      bool has_default = access("assets/custom_level.json", F_OK) == 0;
+      if (ImGui::MenuItem("Remove Default Custom Level", nullptr, false,
+                          has_default)) {
+        if (remove("assets/custom_level.json") == 0) {
+          ed_set_status(app,
+                        "Removed assets/custom_level.json — built-in campaign restored.");
+        } else {
+          ed_set_status(app, "Failed to remove assets/custom_level.json");
+        }
+      }
+      ImGui::Separator();
       if (ImGui::MenuItem("Import Current RE2R Game World")) {
         ed_import_game_world(app.proj);
         cancel_drafts(app);
@@ -3254,6 +3333,16 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
   }
   ImGui::SameLine(0.0f, 8.0f);
   ImGui::Checkbox("Links [K]", &app.show_links);
+  ImGui::SameLine(0.0f, 10.0f);
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.40f, 0.22f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                        ImVec4(0.20f, 0.50f, 0.27f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                        ImVec4(0.12f, 0.34f, 0.18f, 1.0f));
+  if (ImGui::Button("Play [F5]", ImVec2(0.0f, 24.0f))) {
+    launch_playtest(app, app.playtest_windowed);
+  }
+  ImGui::PopStyleColor(3);
   ImGui::EndChild();
   ImGui::End();
 }
@@ -3286,6 +3375,17 @@ static void ui_status_bar(EdApp &app, float fb_w, float fb_h) {
            (int)app.proj.undo_stack.size(),
            app.cur_floor, nr, nw, nd, ns, ni, (int)app.proj.links.size());
   ImGui::TextUnformatted(buf);
+  if (app.status_msg_timer > 0.0f && app.status_msg[0] != '\0') {
+    ImVec2 ts = ImGui::CalcTextSize(app.status_msg);
+    float tx = (float)fb_w - ts.x - 14.0f;
+    float fade = app.status_msg_timer < 0.5f ? app.status_msg_timer / 0.5f
+                                             : 1.0f;
+    ImGui::SetCursorPos(ImVec2(tx, 4.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          ImVec4(0.62f, 0.86f, 0.66f, 0.95f * fade));
+    ImGui::TextUnformatted(app.status_msg);
+    ImGui::PopStyleColor();
+  }
   ImGui::End();
 }
 
@@ -3454,6 +3554,19 @@ void ed_ui_frame(EdApp &app, int fb_w, int fb_h, float dt) {
     app.cur_floor = 0;
   }
   ImGuiIO &io = ImGui::GetIO();
+  if (app.playtest_pid > 0) {
+    int st = 0;
+    pid_t r = waitpid(app.playtest_pid, &st, WNOHANG);
+    if (r == app.playtest_pid) {
+      app.playtest_pid = -1;
+    }
+  }
+  if (app.status_msg_timer > 0.0f) {
+    app.status_msg_timer -= dt;
+    if (app.status_msg_timer < 0.0f) {
+      app.status_msg_timer = 0.0f;
+    }
+  }
   app.editing_inspector = false;
   EdSnapshot pre_frame = app.proj.snapshot();
 

@@ -1,4 +1,5 @@
 #include "world.h"
+#include "world_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -721,6 +722,24 @@ int file_def_count(void) {
   return (int)(sizeof(s_file_defs) / sizeof(s_file_defs[0]));
 }
 
+const FileDef *world_file_def(const World *w, int id) {
+  if (w && w->is_custom && id >= 0 && id < MAX_WORLD_FILES &&
+      id < w->custom_file_count) {
+    const FileDef *cf = &w->custom_files[id];
+    if (cf->title && cf->title[0] != '\0') {
+      return cf;
+    }
+  }
+  return file_def(id);
+}
+
+int world_file_def_count(const World *w) {
+  if (w && w->is_custom) {
+    return w->custom_file_count;
+  }
+  return file_def_count();
+}
+
 /* ------------------------------------------------------------------ */
 /* World setup helpers                                                 */
 /* ------------------------------------------------------------------ */
@@ -765,6 +784,7 @@ static void setup_puzzle(PuzzleSpot *p, int id, PuzzleKind kind,
   p->label = label;
   p->code[0] = '\0';
   p->required_file = -1;
+  p->required_item = ITEM_NONE;
   p->reward1 = ITEM_NONE;
   p->reward2 = ITEM_NONE;
 }
@@ -782,35 +802,103 @@ static void setup_puzzle(PuzzleSpot *p, int id, PuzzleKind kind,
 #define UG_OY      460.0f
 #define UG_SCALE     3.4375f
 
-typedef struct FloorBlueprint {
-  uint8_t *room_id;  /* BP_MAP_W * BP_MAP_H: 0 = void, 1..77 = rid + 1 */
-  uint8_t *flags;    /* BP_MAP_W * BP_MAP_H: wall bits + stair nibble */
-  uint8_t *coll_edt; /* BP_MAP_W * BP_MAP_H: dist in 0.25 px (0..63.75) */
-  bool loaded;
-} FloorBlueprint;
-
 static FloorBlueprint s_bp[FLOOR_COUNT];
 static bool s_bp_loaded = false;
+static bool s_bp_custom = false;
+static bool s_coll_built = false;
+static char s_custom_level_path[1024];
 
-static float floor_scale(FloorId fl) {
+static float default_floor_scale(FloorId fl) {
   return (fl >= FLOOR_UG_LOWER) ? UG_SCALE : RPD_SCALE;
 }
 
+FloorBlueprint *world_bp_get(FloorId floor) {
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT) {
+    return NULL;
+  }
+  return &s_bp[floor];
+}
+
+void world_bp_reset_all(void) {
+  for (int f = 0; f < FLOOR_COUNT; f++) {
+    free(s_bp[f].room_id);
+    free(s_bp[f].flags);
+    free(s_bp[f].coll_edt);
+    s_bp[f].room_id = NULL;
+    s_bp[f].flags = NULL;
+    s_bp[f].coll_edt = NULL;
+    s_bp[f].loaded = false;
+    s_bp[f].bp_x0 = BP_X0;
+    s_bp[f].bp_y0 = BP_Y0;
+    s_bp[f].scale = default_floor_scale((FloorId)f);
+  }
+  s_bp_loaded = false;
+  s_bp_custom = false;
+  s_coll_built = false;
+}
+
+bool world_bp_prepare_custom_floor(FloorId floor, int bp_x0, int bp_y0,
+                                   float scale) {
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT) {
+    return false;
+  }
+  FloorBlueprint *bp = &s_bp[floor];
+  free(bp->room_id);
+  free(bp->flags);
+  free(bp->coll_edt);
+  size_t np = (size_t)BP_MAP_W * (size_t)BP_MAP_H;
+  bp->room_id = (uint8_t *)calloc(np, 1);
+  bp->flags = (uint8_t *)calloc(np, 1);
+  bp->coll_edt = (uint8_t *)calloc(np, 1);
+  if (!bp->room_id || !bp->flags || !bp->coll_edt) {
+    free(bp->room_id);
+    free(bp->flags);
+    free(bp->coll_edt);
+    bp->room_id = NULL;
+    bp->flags = NULL;
+    bp->coll_edt = NULL;
+    bp->loaded = false;
+    return false;
+  }
+  bp->bp_x0 = bp_x0;
+  bp->bp_y0 = bp_y0;
+  bp->scale = scale > 0.001f ? scale : default_floor_scale(floor);
+  bp->loaded = true;
+  s_bp_custom = true;
+  return true;
+}
+
+void world_bp_commit_custom(void) {
+  s_bp_loaded = true;
+  s_bp_custom = true;
+  s_coll_built = true;
+}
+
+void world_set_custom_level_path(const char *path) {
+  if (!path) {
+    s_custom_level_path[0] = '\0';
+    return;
+  }
+  snprintf(s_custom_level_path, sizeof(s_custom_level_path), "%s", path);
+}
+
+const char *world_custom_level_path(void) {
+  return s_custom_level_path;
+}
+
 static void world_to_bp(FloorId fl, float wx, float wy, float *bx, float *by) {
-  float sc = floor_scale(fl);
-  float ox = (fl >= FLOOR_UG_LOWER) ? UG_OX : RPD_OX;
-  float oy = (fl >= FLOOR_UG_LOWER) ? UG_OY : RPD_OY;
-  *bx = wx * sc + (ox - (float)BP_X0);
-  *by = wy * sc + (oy - (float)BP_Y0);
+  const FloorBlueprint *bp = &s_bp[fl];
+  float sc = bp->scale > 0.001f ? bp->scale : default_floor_scale(fl);
+  *bx = wx * sc + (RPD_OX - (float)bp->bp_x0);
+  *by = wy * sc + (RPD_OY - (float)bp->bp_y0);
 }
 
 void world_floor_bp_origin(FloorId floor, float *out_wx0, float *out_wy0,
                            float *out_ww, float *out_wh) {
-  float sc = floor_scale(floor);
-  float ox = (floor >= FLOOR_UG_LOWER) ? UG_OX : RPD_OX;
-  float oy = (floor >= FLOOR_UG_LOWER) ? UG_OY : RPD_OY;
-  if (out_wx0) *out_wx0 = ((float)BP_X0 - ox) / sc;
-  if (out_wy0) *out_wy0 = ((float)BP_Y0 - oy) / sc;
+  const FloorBlueprint *bp = &s_bp[floor];
+  float sc = bp->scale > 0.001f ? bp->scale : default_floor_scale(floor);
+  if (out_wx0) *out_wx0 = ((float)bp->bp_x0 - RPD_OX) / sc;
+  if (out_wy0) *out_wy0 = ((float)bp->bp_y0 - RPD_OY) / sc;
   if (out_ww)  *out_ww  = (float)BP_MAP_W / sc;
   if (out_wh)  *out_wh  = (float)BP_MAP_H / sc;
 }
@@ -966,13 +1054,17 @@ static bool load_irmap_file(void) {
       pos += n;
     }
     s_bp[fi].loaded = true;
+    s_bp[fi].bp_x0 = BP_X0;
+    s_bp[fi].bp_y0 = BP_Y0;
+    s_bp[fi].scale = default_floor_scale((FloorId)fi);
   }
   free(raw);
   s_bp_loaded = true;
+  s_bp_custom = false;
   return true;
 }
 
-static void build_floor_coll_edt(const World *w, FloorId fl) {
+void world_build_coll_edt_internal(const World *w, FloorId fl) {
   FloorBlueprint *bp = &s_bp[fl];
   if (!bp->loaded) {
     return;
@@ -986,15 +1078,15 @@ static void build_floor_coll_edt(const World *w, FloorId fl) {
     uint8_t rv = bp->room_id[i];
     bool is_decor = (bp->flags[i] & BP_WALL_DECOR) != 0;
     bool is_void = (rv == 0) ||
-                   (rv <= ROOM_COUNT && w->rooms[rv - 1].outline_only);
+                   (rv <= w->room_count && w->rooms[rv - 1].outline_only);
     bool is_wall = (bp->flags[i] & BP_WALL_SOLID) != 0;
     solid[i] = (!is_decor && (is_void || is_wall)) ? 1u : 0u;
   }
 
   /* Carve ONLY exact passable doorway openings out of static solid mask!
    * Locked/unknown doors are blocked dynamically in world_circle_valid. */
-  float sc = floor_scale(fl);
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  float sc = bp->scale > 0.001f ? bp->scale : default_floor_scale(fl);
+  for (int i = 0; i < w->door_count; i++) {
     const Door *d = &w->doors[i];
     if (d->floor != fl || !d->has_gap) {
       continue;
@@ -1044,10 +1136,19 @@ bool world_floor_blueprint(FloorId floor, int *out_w, int *out_h,
   return true;
 }
 
-static bool s_coll_built = false;
+static void world_init_floor_defaults(World *w) {
+  static const char *names[FLOOR_COUNT] = {
+    "B1", "1F", "2F", "3F", "4F", "UG Lower", "UG Middle", "UG Upper"
+  };
+  for (int f = 0; f < FLOOR_COUNT; f++) {
+    w->floor_scales[f] = default_floor_scale((FloorId)f);
+    w->floor_areas[f] = (int)floor_area((FloorId)f);
+    w->floor_has_content[f] = false;
+    snprintf(w->floor_names[f], sizeof(w->floor_names[f]), "%s", names[f]);
+  }
+}
 
-void world_init(World *w) {
-  memset(w, 0, sizeof(*w));
+static void world_init_builtin(World *w) {
   for (int i = 0; i < ROOM_COUNT; i++) {
     const RoomSpec *s = &g_room_specs[i];
     Room *r = &w->rooms[i];
@@ -1063,32 +1164,78 @@ void world_init(World *w) {
     r->by0 = s->by0;
     r->bx1 = s->bx1;
     r->by1 = s->by1;
+    r->color_mode = 0;
     r->revealed = r->initially_revealed;
     r->reveal = r->revealed ? 1.0f : 0.0f;
     r->outlined = false;
     r->search_mix = 0.0f;
   }
   world_init_entities(w);
+  w->room_count = ROOM_COUNT;
+  w->door_count = DOOR_COUNT;
+  w->item_count = WORLD_ITEM_COUNT;
+  w->container_count = CONTAINER_COUNT;
+  w->facility_count = FACILITY_COUNT;
+  w->file_count = WORLD_FILE_COUNT;
+  w->stair_count = STAIR_COUNT;
+  w->stair_link_count = STAIR_LINK_COUNT;
+  w->portal_count = PORTAL_COUNT;
+  w->window_count = WINDOW_COUNT;
+  w->puzzle_count = PUZZLE_COUNT;
+  w->is_custom = false;
+  w->start_floor = FLOOR_1F;
+  w->start_x = PLAYER_START_X;
+  w->start_y = PLAYER_START_Y;
+  w->start_angle = 0.0f;
+  for (int f = 0; f < FLOOR_COUNT; f++) {
+    w->floor_has_content[f] = true;
+  }
   for (int i = 0; i < ROOM_COUNT; i++) {
     w->rooms[i].search_mix =
         world_room_uncollected(w, i) > 0 ? 1.0f : 0.0f;
   }
-  if (load_irmap_file() && !s_coll_built) {
+  if (s_bp_loaded && s_bp_custom) {
+    world_bp_reset_all();
+  }
+  for (int f = 0; f < FLOOR_COUNT; f++) {
+    s_bp[f].bp_x0 = BP_X0;
+    s_bp[f].bp_y0 = BP_Y0;
+    s_bp[f].scale = default_floor_scale((FloorId)f);
+  }
+  if (!s_bp_loaded) {
+    load_irmap_file();
+    s_coll_built = false;
+  }
+  if (s_bp_loaded && !s_coll_built) {
     for (int f = 0; f < FLOOR_COUNT; f++) {
-      build_floor_coll_edt(w, (FloorId)f);
+      world_build_coll_edt_internal(w, (FloorId)f);
     }
     s_coll_built = true;
   }
 }
 
+void world_init(World *w) {
+  memset(w, 0, sizeof(*w));
+  world_init_floor_defaults(w);
+  if (s_custom_level_path[0] != '\0') {
+    if (world_init_from_json(w, s_custom_level_path)) {
+      return;
+    }
+    memset(w, 0, sizeof(*w));
+    world_init_floor_defaults(w);
+    world_bp_reset_all();
+  }
+  world_init_builtin(w);
+}
+
 int world_room_uncollected(const World *w, int room_id) {
   int n = 0;
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < w->item_count; i++) {
     if (!w->items[i].collected && w->items[i].room_id == room_id) {
       n++;
     }
   }
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < w->puzzle_count; i++) {
     const PuzzleSpot *p = &w->puzzles[i];
     if (!p->solved && p->room_id == room_id &&
         (p->kind == PUZ_DIAL || p->kind == PUZ_SAFE ||
@@ -1117,7 +1264,7 @@ static int exact_room_at(const World *w, FloorId floor, float x, float y) {
     return -1;
   }
   uint8_t rv = s_bp[floor].room_id[(size_t)iy * (size_t)BP_MAP_W + (size_t)ix];
-  if (rv > 0 && rv <= ROOM_COUNT && !w->rooms[rv - 1].outline_only) {
+  if (rv > 0 && rv <= w->room_count && !w->rooms[rv - 1].outline_only) {
     return (int)(rv - 1);
   }
   return -1;
@@ -1125,7 +1272,7 @@ static int exact_room_at(const World *w, FloorId floor, float x, float y) {
 
 static bool in_unlocked_door_passage(const World *w, FloorId floor,
                                      float x, float y) {
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     const Door *d = &w->doors[i];
     if (d->floor != floor || d->state != DOOR_UNLOCKED || !d->has_gap) {
       continue;
@@ -1153,7 +1300,7 @@ int world_room_at(const World *w, FloorId floor, float x, float y) {
   if (room >= 0) {
     return room;
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     const Door *d = &w->doors[i];
     if (d->floor != floor || d->state != DOOR_UNLOCKED || !d->has_gap) {
       continue;
@@ -1168,11 +1315,11 @@ int world_room_at(const World *w, FloorId floor, float x, float y) {
       if (!inside) {
         continue;
       }
-      if (d->room_a >= 0 && d->room_a < ROOM_COUNT &&
+      if (d->room_a >= 0 && d->room_a < w->room_count &&
           !w->rooms[d->room_a].outline_only) {
         return d->room_a;
       }
-      if (d->room_b >= 0 && d->room_b < ROOM_COUNT &&
+      if (d->room_b >= 0 && d->room_b < w->room_count &&
           !w->rooms[d->room_b].outline_only) {
         return d->room_b;
       }
@@ -1214,7 +1361,7 @@ static float sample_edt_px(FloorId floor, float bx, float by) {
 int world_build_collision(const World *w, FloorId floor, const Door *doors,
                           WallSeg *out, int max_walls) {
   int n = 0;
-  for (int i = 0; i < CONTAINER_COUNT && n + 4 <= max_walls; i++) {
+  for (int i = 0; i < w->container_count && n + 4 <= max_walls; i++) {
     const Container *c = &w->containers[i];
     if (c->floor != floor) {
       continue;
@@ -1224,7 +1371,7 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
     out[n++] = (WallSeg){ c->x0, c->y1, c->x1, c->y1, 0 };
     out[n++] = (WallSeg){ c->x0, c->y0, c->x0, c->y1, 0 };
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     const Door *d = &doors[i];
     if (d->floor != floor || !d->has_gap || d->state == DOOR_UNLOCKED) {
       continue;
@@ -1267,7 +1414,9 @@ bool world_circle_valid(const World *w, FloorId floor, float x, float y,
   }
   float bx, by;
   world_to_bp(floor, x, y, &bx, &by);
-  float min_px = radius * floor_scale(floor) - 0.35f;
+  float sc = s_bp[floor].scale > 0.001f
+                 ? s_bp[floor].scale : default_floor_scale(floor);
+  float min_px = radius * sc - 0.35f;
   if (sample_edt_px(floor, bx, by) < min_px) {
     return false;
   }

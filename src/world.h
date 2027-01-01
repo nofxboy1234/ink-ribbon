@@ -17,7 +17,19 @@
 #define PUZZLE_COUNT 26
 
 #define MAX_FLOOR_WALLS 4096
-#define MAX_WORLD_FILES 20
+#define MAX_WORLD_FILES 32
+
+#define MAX_ROOMS        127
+#define MAX_DOORS        128
+#define MAX_WORLD_ITEMS  256
+#define MAX_CONTAINERS   64
+#define MAX_FACILITIES   32
+#define MAX_STAIRS       64
+#define MAX_STAIR_LINKS  64
+#define MAX_PORTALS      32
+#define MAX_WINDOWS      32
+#define MAX_PUZZLES      64
+#define MAX_WORLD_LINKS  256
 
 #define PLAYER_START_X 26.18f
 #define PLAYER_START_Y 385.45f
@@ -230,6 +242,7 @@ typedef struct Room {
   bool initially_revealed;
   bool outline_only;
   float bx0, by0, bx1, by1;
+  int color_mode; /* 0 = auto, 1 = blue completed, 2 = red searching */
   /* dynamic state */
   bool revealed;
   float reveal;
@@ -311,6 +324,7 @@ typedef struct StairGraphic {
   bool handrail;
   int fade_dir; /* +1 fades toward +axis, -1 toward -axis, 0 subtle +axis */
   bool vertical_run; /* false: horizontal corridor, true: north-south flight */
+  bool rail_l, rail_r, rail_t, rail_b;
 } StairGraphic;
 
 typedef struct StairLink {
@@ -336,6 +350,7 @@ typedef struct PortalSpot {
   FloorId floor;
   int room_id;
   float x, y;
+  float w, h; /* world-space shaft dimensions for custom elevator portals */
   FloorId dest_floor;
   float dest_x, dest_y;
   const char *label;
@@ -358,6 +373,7 @@ typedef struct PuzzleSpot {
   int room_id;
   const char *label;
   int required_file;
+  ItemId required_item;
   char code[4];
   int steps[3];
   bool solved;
@@ -390,18 +406,64 @@ typedef struct FileDef {
   const char *body;
 } FileDef;
 
+typedef enum WorldLinkKind {
+  WLINK_UNLOCKS = 0,
+  WLINK_CONTAINS = 1,
+  WLINK_SOLVES = 2,
+  WLINK_TRIGGERS = 3,
+  WLINK_CONNECTS = 4,
+  WLINK_COMBINES = 5
+} WorldLinkKind;
+
+typedef enum WorldObjType {
+  WOBJ_NONE = 0,
+  WOBJ_ROOM,
+  WOBJ_DOOR,
+  WOBJ_WINDOW,
+  WOBJ_STAIR,
+  WOBJ_PORTAL,
+  WOBJ_FACILITY,
+  WOBJ_CONTAINER,
+  WOBJ_PUZZLE,
+  WOBJ_ITEM,
+  WOBJ_FILE
+} WorldObjType;
+
+typedef struct WorldLink {
+  WorldLinkKind kind;
+  WorldObjType from_type;
+  int from_idx;
+  WorldObjType to_type;
+  int to_idx;
+} WorldLink;
+
 typedef struct World {
-  Room rooms[ROOM_COUNT];
-  Door doors[DOOR_COUNT];
-  WorldItem items[WORLD_ITEM_COUNT];
-  Container containers[CONTAINER_COUNT];
-  Facility facilities[FACILITY_COUNT];
-  WorldFile world_files[WORLD_FILE_COUNT];
-  StairGraphic stairs[STAIR_COUNT];
-  StairLink stair_links[STAIR_LINK_COUNT];
-  PortalSpot portals[PORTAL_COUNT];
-  WindowSpot windows[WINDOW_COUNT];
-  PuzzleSpot puzzles[PUZZLE_COUNT];
+  Room rooms[MAX_ROOMS];
+  Door doors[MAX_DOORS];
+  WorldItem items[MAX_WORLD_ITEMS];
+  Container containers[MAX_CONTAINERS];
+  Facility facilities[MAX_FACILITIES];
+  WorldFile world_files[MAX_WORLD_FILES];
+  StairGraphic stairs[MAX_STAIRS];
+  StairLink stair_links[MAX_STAIR_LINKS];
+  PortalSpot portals[MAX_PORTALS];
+  WindowSpot windows[MAX_WINDOWS];
+  PuzzleSpot puzzles[MAX_PUZZLES];
+
+  int room_count, door_count, item_count, container_count;
+  int facility_count, file_count, stair_count, stair_link_count;
+  int portal_count, window_count, puzzle_count;
+  bool is_custom;
+  FloorId start_floor;
+  float start_x, start_y, start_angle;
+  float floor_scales[FLOOR_COUNT];
+  bool floor_has_content[FLOOR_COUNT];
+  int floor_areas[FLOOR_COUNT];
+  char floor_names[FLOOR_COUNT][32];
+  FileDef custom_files[MAX_WORLD_FILES];
+  int custom_file_count;
+  WorldLink links[MAX_WORLD_LINKS];
+  int link_count;
 } World;
 
 /* Item metadata */
@@ -410,9 +472,14 @@ const ItemDef *item_def(ItemId id);
 /* File metadata */
 const FileDef *file_def(int id);
 int file_def_count(void);
+const FileDef *world_file_def(const World *w, int id);
+int world_file_def_count(const World *w);
 
 /* World setup & exact 4K blueprint access */
 void world_init(World *w);
+void world_set_custom_level_path(const char *path);
+const char *world_custom_level_path(void);
+bool world_init_from_json(World *w, const char *path);
 bool world_floor_blueprint(FloorId floor, int *out_w, int *out_h,
                            const uint8_t **out_room_id,
                            const uint8_t **out_flags);

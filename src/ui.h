@@ -4,6 +4,6 @@
 #include "game.h"
 
 void ui_draw(const Game *g, float lw, float lh, float fps);
-int ui_file_page_count(int file_id);
+int ui_file_page_count(const World *w, int file_id);
 
 #endif

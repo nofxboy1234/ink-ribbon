@@ -121,7 +121,7 @@ float r_text_shadow(FontId f, float x, float y, IrColor c, IrAlign align,
 /* ------------------------------------------------------------------ */
 
 #define R_MAP_MAX_FLOORS 8
-#define R_MAP_MAX_ROOMS  80
+#define R_MAP_MAX_ROOMS  128
 
 typedef struct MapRenderParams {
   int floor;
@@ -134,6 +134,7 @@ typedef struct MapRenderParams {
 bool r_has_floor_blueprint(int floor);
 bool r_upload_floor_blueprint(int floor, int w, int h,
                               const uint8_t *room_id, const uint8_t *flags);
+void r_map_invalidate_floors(void);
 void r_set_map_params(const MapRenderParams *params);
 
 #endif

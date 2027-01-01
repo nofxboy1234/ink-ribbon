@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "renderer.h"
 #include "ui.h"
 
 #define PLAYER_RADIUS 2.4f
@@ -36,6 +37,8 @@
 
 #define REVEAL_SECONDS 0.48f
 #define SAVE_FILE "saves.dat"
+#define SAVE_CUSTOM_FILE "saves_custom.dat"
+#define SAVE_WORLD_FILES 20
 #define FLOOR_FLASH_SECONDS 0.9f
 
 #ifndef M_PI
@@ -57,8 +60,8 @@ typedef struct SaveStateV1 {
   float buff_timer;
   int boards_used;
   int puzzles_solved;
-  bool file_acquired[MAX_WORLD_FILES];
-  bool file_unread[MAX_WORLD_FILES];
+  bool file_acquired[SAVE_WORLD_FILES];
+  bool file_unread[SAVE_WORLD_FILES];
   int files_sel;
   bool room_revealed[ROOM_COUNT];
   float room_reveal[ROOM_COUNT];
@@ -82,8 +85,16 @@ typedef struct SaveStateV1 {
   bool game_completed;
 } SaveStateV1;
 
-static void save_state_path(char *buf, size_t n, int slot) {
-  snprintf(buf, n, "saves_slot_%d.bin", slot);
+static const char *save_meta_path(const Game *g) {
+  return (g && g->world.is_custom) ? SAVE_CUSTOM_FILE : SAVE_FILE;
+}
+
+static void save_state_path(const Game *g, char *buf, size_t n, int slot) {
+  if (g && g->world.is_custom) {
+    snprintf(buf, n, "saves_custom_slot_%d.bin", slot);
+  } else {
+    snprintf(buf, n, "saves_slot_%d.bin", slot);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -363,7 +374,7 @@ bool game_combine_valid(const Game *g, int src, int dst) {
 
 static void saves_load(Game *g) {
   memset(g->saves, 0, sizeof(g->saves));
-  FILE *f = fopen(SAVE_FILE, "r");
+  FILE *f = fopen(save_meta_path(g), "r");
   if (!f) {
     return;
   }
@@ -403,7 +414,7 @@ static void saves_load(Game *g) {
 }
 
 static void saves_write(const Game *g) {
-  FILE *f = fopen(SAVE_FILE, "w");
+  FILE *f = fopen(save_meta_path(g), "w");
   if (!f) {
     return;
   }
@@ -430,6 +441,9 @@ int game_save_count(const Game *g) {
 }
 
 const char *game_objective_text(const Game *g) {
+  if (g->world.is_custom) {
+    return "Explore the custom level";
+  }
   if (g->garage_gate_open ||
       game_find_item_slot(g, ITEM_GARAGE_CARD) >= 0) {
     return "Rescue Sherry from the orphanage";
@@ -437,7 +451,8 @@ const char *game_objective_text(const Game *g) {
   if (g->power_panel_seen) {
     return "Find the Power Panel Parts";
   }
-  if (g->world.rooms[ROOM_PARKING_GARAGE].revealed) {
+  if (g->world.room_count > ROOM_PARKING_GARAGE &&
+      g->world.rooms[ROOM_PARKING_GARAGE].revealed) {
     return "Obtain the Parking Garage Key Card";
   }
   if (g->medallions_placed == 7) {
@@ -455,6 +470,7 @@ const char *game_objective_text(const Game *g) {
 static bool write_save_state(const Game *g, int slot) {
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
+  const World *w = &g->world;
   memcpy(st.magic, "IRSTATE7", 8);
   st.version = 7;
   st.px = g->px;
@@ -472,32 +488,34 @@ static bool write_save_state(const Game *g, int slot) {
   st.buff_timer = g->buff_timer;
   st.boards_used = g->boards_used;
   st.puzzles_solved = g->puzzles_solved;
-  memcpy(st.file_acquired, g->file_acquired, sizeof(st.file_acquired));
-  memcpy(st.file_unread, g->file_unread, sizeof(st.file_unread));
+  for (int i = 0; i < SAVE_WORLD_FILES; i++) {
+    st.file_acquired[i] = g->file_acquired[i];
+    st.file_unread[i] = g->file_unread[i];
+  }
   st.files_sel = g->files_sel;
-  for (int i = 0; i < ROOM_COUNT; i++) {
+  for (int i = 0; i < w->room_count && i < ROOM_COUNT; i++) {
     st.room_revealed[i] = g->world.rooms[i].revealed;
     st.room_reveal[i] = g->world.rooms[i].reveal;
     st.room_outlined[i] = g->world.rooms[i].outlined;
     st.room_search_mix[i] = g->world.rooms[i].search_mix;
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count && i < DOOR_COUNT; i++) {
     st.door_state[i] = (int)g->world.doors[i].state;
     st.door_passable[i] = g->world.doors[i].passable;
   }
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < w->item_count && i < WORLD_ITEM_COUNT; i++) {
     st.item_collected[i] = g->world.items[i].collected;
   }
-  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+  for (int i = 0; i < w->file_count && i < WORLD_FILE_COUNT; i++) {
     st.file_collected[i] = g->world.world_files[i].collected;
   }
-  for (int i = 0; i < WINDOW_COUNT; i++) {
+  for (int i = 0; i < w->window_count && i < WINDOW_COUNT; i++) {
     st.window_boarded[i] = g->world.windows[i].boarded;
   }
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < w->puzzle_count && i < PUZZLE_COUNT; i++) {
     st.puzzle_solved[i] = g->world.puzzles[i].solved;
   }
-  for (int i = 0; i < CONTAINER_COUNT; i++) {
+  for (int i = 0; i < w->container_count && i < CONTAINER_COUNT; i++) {
     st.container_opened[i] = g->world.containers[i].opened;
   }
   st.playtime = g->playtime;
@@ -510,7 +528,7 @@ static bool write_save_state(const Game *g, int slot) {
   st.garage_gate_open = g->garage_gate_open;
   st.game_completed = g->game_completed;
   char path[64];
-  save_state_path(path, sizeof(path), slot);
+  save_state_path(g, path, sizeof(path), slot);
   FILE *f = fopen(path, "wb");
   if (!f) {
     return false;
@@ -538,15 +556,19 @@ static void do_save(Game *g, int slot) {
   memset(s, 0, sizeof(*s));
   s->occupied = true;
   s->saves_count = prev + 1;
-  snprintf(s->story, sizeof(s->story), "%s", "Claire [2nd]");
-  snprintf(s->mode, sizeof(s->mode), "%s", "HARDCORE");
-  if (g->current_room >= 0 && g->current_room < ROOM_COUNT &&
+  snprintf(s->story, sizeof(s->story), "%s",
+           g->world.is_custom ? "Custom Level" : "Claire [2nd]");
+  snprintf(s->mode, sizeof(s->mode), "%s",
+           g->world.is_custom ? "CUSTOM" : "HARDCORE");
+  if (g->current_room >= 0 && g->current_room < g->world.room_count &&
       g->world.rooms[g->current_room].name &&
       g->world.rooms[g->current_room].name[0] != '\0') {
-    snprintf(s->area, sizeof(s->area), "Police Station / %s",
+    snprintf(s->area, sizeof(s->area), "%s / %s",
+             g->world.is_custom ? "Custom" : "Police Station",
              g->world.rooms[g->current_room].name);
   } else {
-    snprintf(s->area, sizeof(s->area), "%s", "Police Station");
+    snprintf(s->area, sizeof(s->area), "%s",
+             g->world.is_custom ? "Custom Level" : "Police Station");
   }
   snprintf(s->objective, sizeof(s->objective), "%s",
            game_objective_text(g));
@@ -632,8 +654,89 @@ static void box_clamp(Game *g) {
   }
 }
 
+static bool item_still_needed(const Game *g, ItemId id) {
+  const World *w = &g->world;
+  for (int i = 0; i < w->door_count; i++) {
+    if (w->doors[i].required_item == id &&
+        w->doors[i].state != DOOR_UNLOCKED) {
+      return true;
+    }
+  }
+  for (int i = 0; i < w->container_count; i++) {
+    if (w->containers[i].required_item == id && !w->containers[i].opened) {
+      return true;
+    }
+  }
+  for (int i = 0; i < w->puzzle_count; i++) {
+    if (w->puzzles[i].required_item == id && !w->puzzles[i].solved) {
+      return true;
+    }
+  }
+  if (!w->is_custom) {
+    if (id == ITEM_KEY_CARD) {
+      for (int i = 0; i < w->puzzle_count; i++) {
+        if (w->puzzles[i].kind == PUZ_KEYCARD &&
+            !w->puzzles[i].solved) {
+          return true;
+        }
+      }
+    } else if (id == ITEM_VALVE_HANDLE) {
+      for (int i = 0; i < w->puzzle_count; i++) {
+        if (w->puzzles[i].kind == PUZ_VALVE &&
+            !w->puzzles[i].solved) {
+          return true;
+        }
+      }
+    } else if (id == ITEM_USB_DONGLE) {
+      for (int i = 0; i < w->puzzle_count; i++) {
+        if (w->puzzles[i].kind == PUZ_STARS_PC &&
+            !w->puzzles[i].solved) {
+          return true;
+        }
+      }
+    } else if (id == ITEM_GARAGE_CARD) {
+      for (int i = 0; i < w->puzzle_count; i++) {
+        if (w->puzzles[i].kind == PUZ_CARD_READER &&
+            !w->puzzles[i].solved) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 static bool item_spent(const Game *g, ItemId id) {
   const World *w = &g->world;
+  if (w->is_custom) {
+    bool any = false;
+    for (int i = 0; i < w->door_count; i++) {
+      if (w->doors[i].required_item == id) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) {
+      for (int i = 0; i < w->container_count; i++) {
+        if (w->containers[i].required_item == id) {
+          any = true;
+          break;
+        }
+      }
+    }
+    if (!any) {
+      for (int i = 0; i < w->puzzle_count; i++) {
+        if (w->puzzles[i].required_item == id) {
+          any = true;
+          break;
+        }
+      }
+    }
+    if (!any) {
+      return false;
+    }
+    return !item_still_needed(g, id);
+  }
   switch (id) {
     case ITEM_COURTYARD_KEY:
     case ITEM_CUTTING_TOOL:
@@ -643,7 +746,7 @@ static bool item_spent(const Game *g, ItemId id) {
     case ITEM_CAR_KEY:
     case ITEM_SPARE_KEY: {
       bool any = false;
-      for (int i = 0; i < DOOR_COUNT; i++) {
+      for (int i = 0; i < w->door_count; i++) {
         if (w->doors[i].required_item != id) {
           continue;
         }
@@ -652,7 +755,7 @@ static bool item_spent(const Game *g, ItemId id) {
           return false;
         }
       }
-      for (int i = 0; i < CONTAINER_COUNT; i++) {
+      for (int i = 0; i < w->container_count; i++) {
         if (w->containers[i].required_item != id) {
           continue;
         }
@@ -665,7 +768,7 @@ static bool item_spent(const Game *g, ItemId id) {
     }
     case ITEM_KEY_CARD: {
       bool any = false;
-      for (int i = 0; i < PUZZLE_COUNT; i++) {
+      for (int i = 0; i < w->puzzle_count; i++) {
         if (w->puzzles[i].kind != PUZ_KEYCARD) {
           continue;
         }
@@ -678,7 +781,7 @@ static bool item_spent(const Game *g, ItemId id) {
     }
     case ITEM_VALVE_HANDLE: {
       bool any = false;
-      for (int i = 0; i < PUZZLE_COUNT; i++) {
+      for (int i = 0; i < w->puzzle_count; i++) {
         if (w->puzzles[i].kind != PUZ_VALVE) {
           continue;
         }
@@ -691,7 +794,7 @@ static bool item_spent(const Game *g, ItemId id) {
     }
     case ITEM_USB_DONGLE: {
       bool any = false;
-      for (int i = 0; i < PUZZLE_COUNT; i++) {
+      for (int i = 0; i < w->puzzle_count; i++) {
         if (w->puzzles[i].kind != PUZ_STARS_PC) {
           continue;
         }
@@ -700,7 +803,7 @@ static bool item_spent(const Game *g, ItemId id) {
           return false;
         }
       }
-      for (int i = 0; i < CONTAINER_COUNT; i++) {
+      for (int i = 0; i < w->container_count; i++) {
         if (w->containers[i].required_item != ITEM_USB_DONGLE) {
           continue;
         }
@@ -713,7 +816,7 @@ static bool item_spent(const Game *g, ItemId id) {
     }
     case ITEM_GARAGE_CARD: {
       bool any = false;
-      for (int i = 0; i < PUZZLE_COUNT; i++) {
+      for (int i = 0; i < w->puzzle_count; i++) {
         if (w->puzzles[i].kind != PUZ_CARD_READER) {
           continue;
         }
@@ -815,7 +918,7 @@ static void open_files(Game *g, int file_id) {
   g->active_tab = 2;
   g->ui_fade = 0.0f;
   clear_transient(g);
-  int nfiles = file_def_count();
+  int nfiles = world_file_def_count(&g->world);
   if (file_id >= 0 && file_id < nfiles && g->file_acquired[file_id]) {
     g->files_sel = file_id;
   } else if (g->files_sel < 0 || g->files_sel >= nfiles ||
@@ -848,16 +951,19 @@ static void open_item_box(Game *g) {
 /* ------------------------------------------------------------------ */
 
 static void update_doors(Game *g) {
-  if (g->bookcase_moved &&
+  if (!g->world.is_custom &&
+      g->world.door_count > DOOR_LIBRARY_BRIDGE &&
+      g->bookcase_moved &&
       g->world.doors[DOOR_LIBRARY_BRIDGE].state != DOOR_UNLOCKED) {
     g->world.doors[DOOR_LIBRARY_BRIDGE].state = DOOR_UNLOCKED;
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < g->world.door_count; i++) {
     Door *d = &g->world.doors[i];
     if (d->state == DOOR_UNKNOWN && d->reveal_radius > 0.0f &&
         d->floor == g->player_floor) {
       bool in_adj_room = (g->current_room == d->room_a) ||
-                         (d->room_b >= 0 && g->current_room == d->room_b);
+                         (d->room_b >= 0 && g->current_room == d->room_b) ||
+                         (d->room_a < 0 && d->room_b < 0);
       if (in_adj_room) {
         float dx = g->px - d->x;
         float dy = g->py - d->y;
@@ -880,11 +986,11 @@ static void update_rooms(Game *g, float dt) {
       r->reveal = 0.0f;
     }
     g->floor_discovered[r->floor] = true;
-    if (room == ROOM_PRIVATE_COLLECTION) {
+    if (!g->world.is_custom && room == ROOM_PRIVATE_COLLECTION) {
       g->power_panel_seen = true;
     }
   }
-  for (int i = 0; i < ROOM_COUNT; i++) {
+  for (int i = 0; i < g->world.room_count; i++) {
     Room *r = &g->world.rooms[i];
     if (r->revealed && r->reveal < 1.0f) {
       r->reveal += dt / REVEAL_SECONDS;
@@ -895,7 +1001,18 @@ static void update_rooms(Game *g, float dt) {
     if (!r->revealed) {
       r->reveal = 0.0f;
     }
-    float target = world_room_uncollected(&g->world, i) > 0 ? 1.0f : 0.0f;
+    float target;
+    if (g->world.is_custom) {
+      if (r->color_mode == 1) {
+        target = 0.0f;
+      } else if (r->color_mode == 2) {
+        target = 1.0f;
+      } else {
+        target = world_room_uncollected(&g->world, i) > 0 ? 1.0f : 0.0f;
+      }
+    } else {
+      target = world_room_uncollected(&g->world, i) > 0 ? 1.0f : 0.0f;
+    }
     r->search_mix += (target - r->search_mix) * ir_clampf(dt * 5.0f, 0.0f, 1.0f);
     if (fabsf(r->search_mix - target) < 0.004f) {
       r->search_mix = target;
@@ -919,6 +1036,7 @@ static void update_camera(Game *g, float dt) {
 }
 
 static void compute_near(Game *g) {
+  const World *w = &g->world;
   g->near_kind = NEAR_NONE;
   g->near_index = -1;
   g->near_wx = 0.0f;
@@ -930,13 +1048,16 @@ static void compute_near(Game *g) {
   float best = 1e30f;
   FloorId f = g->player_floor;
 
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < w->item_count; i++) {
     WorldItem *it = &g->world.items[i];
     if (it->collected || it->floor != f) {
       continue;
     }
-    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+    if (it->container_id >= 0 && it->container_id < w->container_count &&
         !g->world.containers[it->container_id].opened) {
+      continue;
+    }
+    if (it->room_id < 0 || it->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[it->room_id];
@@ -956,9 +1077,12 @@ static void compute_near(Game *g) {
                item_def(it->item)->name);
     }
   }
-  for (int i = 0; i < CONTAINER_COUNT; i++) {
+  for (int i = 0; i < w->container_count; i++) {
     Container *c = &g->world.containers[i];
     if (c->opened || c->floor != f) {
+      continue;
+    }
+    if (c->room_id < 0 || c->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[c->room_id];
@@ -980,9 +1104,12 @@ static void compute_near(Game *g) {
       snprintf(g->near_action, sizeof(g->near_action), "Open %s", c->name);
     }
   }
-  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+  for (int i = 0; i < w->file_count; i++) {
     WorldFile *wf = &g->world.world_files[i];
     if (wf->collected || wf->floor != f) {
+      continue;
+    }
+    if (wf->room_id < 0 || wf->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[wf->room_id];
@@ -998,14 +1125,17 @@ static void compute_near(Game *g) {
       g->near_index = i;
       g->near_wx = wf->x;
       g->near_wy = wf->y;
-      const FileDef *fd = file_def(wf->file_id);
+      const FileDef *fd = world_file_def(w, wf->file_id);
       snprintf(g->near_action, sizeof(g->near_action), "Pick up %s",
                fd ? fd->title : "file");
     }
   }
-  for (int i = 0; i < FACILITY_COUNT; i++) {
+  for (int i = 0; i < w->facility_count; i++) {
     Facility *fac = &g->world.facilities[i];
     if (fac->floor != f) {
+      continue;
+    }
+    if (fac->room_id < 0 || fac->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[fac->room_id];
@@ -1025,7 +1155,7 @@ static void compute_near(Game *g) {
                fac->type == FAC_ITEMBOX ? "Open Item Box" : "Use Typewriter");
     }
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < w->door_count; i++) {
     Door *d = &g->world.doors[i];
     if (d->floor != f) {
       continue;
@@ -1037,9 +1167,12 @@ static void compute_near(Game *g) {
     } else if (d->state != DOOR_LOCKED) {
       continue;
     }
+    if (d->room_a < 0 || d->room_a >= w->room_count) {
+      continue;
+    }
     const Room *ra = &g->world.rooms[d->room_a];
     bool room_vis = ra->revealed && ra->reveal >= 0.35f;
-    if (d->room_b >= 0) {
+    if (d->room_b >= 0 && d->room_b < w->room_count) {
       const Room *rb = &g->world.rooms[d->room_b];
       room_vis = room_vis || (rb->revealed && rb->reveal >= 0.35f);
     }
@@ -1068,15 +1201,18 @@ static void compute_near(Game *g) {
         act = "Electronic Door";
       } else if (d->required_item == ITEM_CUTTING_TOOL) {
         act = "Chained Door";
-      } else if (d->id == DOOR_LIBRARY_BRIDGE) {
+      } else if (!w->is_custom && d->id == DOOR_LIBRARY_BRIDGE) {
         act = "Broken Walkway";
       }
       snprintf(g->near_action, sizeof(g->near_action), "%s", act);
     }
   }
-  for (int i = 0; i < WINDOW_COUNT; i++) {
+  for (int i = 0; i < w->window_count; i++) {
     WindowSpot *win = &g->world.windows[i];
     if (win->boarded || win->floor != f) {
+      continue;
+    }
+    if (win->room_id < 0 || win->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[win->room_id];
@@ -1095,9 +1231,12 @@ static void compute_near(Game *g) {
       snprintf(g->near_action, sizeof(g->near_action), "Board Window");
     }
   }
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < w->puzzle_count; i++) {
     PuzzleSpot *p = &g->world.puzzles[i];
     if (p->solved || p->floor != f) {
+      continue;
+    }
+    if (p->room_id < 0 || p->room_id >= w->room_count) {
       continue;
     }
     const Room *r = &g->world.rooms[p->room_id];
@@ -1117,9 +1256,12 @@ static void compute_near(Game *g) {
                p->label ? p->label : "Puzzle");
     }
   }
-  for (int i = 0; i < PORTAL_COUNT; i++) {
+  for (int i = 0; i < w->portal_count; i++) {
     PortalSpot *pt = &g->world.portals[i];
     if (pt->floor != f) {
+      continue;
+    }
+    if (pt->room_id < 0 || pt->room_id >= w->room_count) {
       continue;
     }
     if (pt->lock_flag == 1 && g->medallions_placed != 7) {
@@ -1150,7 +1292,7 @@ static void compute_near(Game *g) {
 
 static bool do_load(Game *g, int slot) {
   char path[64];
-  save_state_path(path, sizeof(path), slot);
+  save_state_path(g, path, sizeof(path), slot);
   SaveStateV1 st;
   memset(&st, 0, sizeof(st));
   size_t got = 0;
@@ -1166,13 +1308,16 @@ static bool do_load(Game *g, int slot) {
     return false;
   }
   world_init(&g->world);
+  r_map_invalidate_floors();
   g->px = st.px;
   g->py = st.py;
   g->facing = st.facing;
   g->player_floor = (FloorId)st.player_floor;
   memcpy(g->floor_discovered, st.floor_discovered,
          sizeof(g->floor_discovered));
-  g->current_room = st.current_room;
+  g->current_room = (st.current_room >= 0 &&
+                     st.current_room < g->world.room_count)
+                        ? st.current_room : -1;
   memcpy(g->inv, st.inv, sizeof(g->inv));
   g->inv_count = st.inv_count;
   g->inv_capacity = st.inv_capacity;
@@ -1181,33 +1326,37 @@ static bool do_load(Game *g, int slot) {
   g->buff_timer = st.buff_timer;
   g->boards_used = st.boards_used;
   g->puzzles_solved = st.puzzles_solved;
-  memcpy(g->file_acquired, st.file_acquired, sizeof(g->file_acquired));
-  memcpy(g->file_unread, st.file_unread, sizeof(g->file_unread));
+  memset(g->file_acquired, 0, sizeof(g->file_acquired));
+  memset(g->file_unread, 0, sizeof(g->file_unread));
+  for (int i = 0; i < SAVE_WORLD_FILES && i < MAX_WORLD_FILES; i++) {
+    g->file_acquired[i] = st.file_acquired[i];
+    g->file_unread[i] = st.file_unread[i];
+  }
   g->files_sel = st.files_sel;
   g->files_page = 0;
-  for (int i = 0; i < ROOM_COUNT; i++) {
+  for (int i = 0; i < g->world.room_count && i < ROOM_COUNT; i++) {
     g->world.rooms[i].revealed = st.room_revealed[i];
     g->world.rooms[i].reveal = st.room_reveal[i];
     g->world.rooms[i].outlined = st.room_outlined[i];
     g->world.rooms[i].search_mix = st.room_search_mix[i];
   }
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < g->world.door_count && i < DOOR_COUNT; i++) {
     g->world.doors[i].state = (DoorState)st.door_state[i];
     g->world.doors[i].passable = st.door_passable[i];
   }
-  for (int i = 0; i < WORLD_ITEM_COUNT; i++) {
+  for (int i = 0; i < g->world.item_count && i < WORLD_ITEM_COUNT; i++) {
     g->world.items[i].collected = st.item_collected[i];
   }
-  for (int i = 0; i < WORLD_FILE_COUNT; i++) {
+  for (int i = 0; i < g->world.file_count && i < WORLD_FILE_COUNT; i++) {
     g->world.world_files[i].collected = st.file_collected[i];
   }
-  for (int i = 0; i < WINDOW_COUNT; i++) {
+  for (int i = 0; i < g->world.window_count && i < WINDOW_COUNT; i++) {
     g->world.windows[i].boarded = st.window_boarded[i];
   }
-  for (int i = 0; i < PUZZLE_COUNT; i++) {
+  for (int i = 0; i < g->world.puzzle_count && i < PUZZLE_COUNT; i++) {
     g->world.puzzles[i].solved = st.puzzle_solved[i];
   }
-  for (int i = 0; i < CONTAINER_COUNT; i++) {
+  for (int i = 0; i < g->world.container_count && i < CONTAINER_COUNT; i++) {
     g->world.containers[i].opened = st.container_opened[i];
   }
   g->playtime = st.playtime;
@@ -1272,7 +1421,7 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
                          float new_y, float dir_x, float dir_y) {
   (void)dir_x;
   (void)dir_y;
-  for (int i = 0; i < STAIR_LINK_COUNT; i++) {
+  for (int i = 0; i < g->world.stair_link_count; i++) {
     const StairLink *sl = &g->world.stair_links[i];
     if (sl->from_floor != g->player_floor) {
       continue;
@@ -1284,12 +1433,24 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
         new_y < sl->y0 || new_y > sl->y1) {
       continue;
     }
-    float delta = (sl->axis == 0) ? (new_x - prev_x) : (new_y - prev_y);
-    if (sl->dir > 0 && delta <= 0.0001f) {
-      continue;
-    }
-    if (sl->dir < 0 && delta >= -0.0001f) {
-      continue;
+    if (sl->dir == 0) {
+      float mid = (sl->axis == 0) ? (sl->x0 + sl->x1) * 0.5f
+                                  : (sl->y0 + sl->y1) * 0.5f;
+      float pv = (sl->axis == 0) ? prev_x : prev_y;
+      float nv = (sl->axis == 0) ? new_x : new_y;
+      bool crossed = (pv < mid && nv >= mid) ||
+                     (pv > mid && nv <= mid);
+      if (!crossed) {
+        continue;
+      }
+    } else {
+      float delta = (sl->axis == 0) ? (new_x - prev_x) : (new_y - prev_y);
+      if (sl->dir > 0 && delta <= 0.0001f) {
+        continue;
+      }
+      if (sl->dir < 0 && delta >= -0.0001f) {
+        continue;
+      }
     }
     float dx = sl->keep_pos ? new_x : sl->dest_x;
     float dy = sl->keep_pos ? new_y : sl->dest_y;
@@ -1299,13 +1460,33 @@ static void check_stairs(Game *g, float prev_x, float prev_y, float new_x,
 }
 
 static void unlock_door(Game *g, int door_index) {
-  if (door_index < 0 || door_index >= DOOR_COUNT) {
+  if (door_index < 0 || door_index >= g->world.door_count) {
     return;
   }
   Door *d = &g->world.doors[door_index];
   d->state = DOOR_UNLOCKED;
   d->passable = d->has_gap;
   (void)g;
+}
+
+static void trigger_puzzle_links(Game *g, int pidx) {
+  const World *w = &g->world;
+  for (int i = 0; i < w->link_count; i++) {
+    const WorldLink *lk = &w->links[i];
+    if (lk->kind != WLINK_TRIGGERS ||
+        lk->from_type != WOBJ_PUZZLE || lk->from_idx != pidx) {
+      continue;
+    }
+    if (lk->to_type == WOBJ_DOOR && lk->to_idx >= 0 &&
+        lk->to_idx < g->world.door_count) {
+      Door *d = &g->world.doors[lk->to_idx];
+      d->state = DOOR_UNLOCKED;
+      d->passable = d->has_gap;
+    } else if (lk->to_type == WOBJ_PORTAL && lk->to_idx >= 0 &&
+               lk->to_idx < g->world.portal_count) {
+      g->world.portals[lk->to_idx].lock_flag = 0;
+    }
+  }
 }
 
 static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
@@ -1323,7 +1504,7 @@ static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
   if (g->screen != SCR_MAP) {
     open_map(g);
   }
-  if (d->id == DOOR_COURTYARD) {
+  if (!g->world.is_custom && d->id == DOOR_COURTYARD) {
     game_toast(g, "Unlocked the courtyard gate.");
   } else if (d->required_item == ITEM_CUTTING_TOOL) {
     game_toast(g, "Cut the chain.");
@@ -1344,13 +1525,15 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
   if (st->id == ITEM_NONE) {
     return false;
   }
-  if (ctx == USE_DOOR2 && st->id == ITEM_COURTYARD_KEY) {
+  if (ctx == USE_DOOR2 && st->id == ITEM_COURTYARD_KEY &&
+      !g->world.is_custom &&
+      g->world.door_count > DOOR_COURTYARD) {
     return unlock_door_with_item(g, &g->world.doors[DOOR_COURTYARD], st);
   }
   if (ctx == USE_DOOR10 && st->id == ITEM_CUTTING_TOOL) {
     int best = -1;
     float best_d2 = 0.0f;
-    for (int i = 0; i < DOOR_COUNT; i++) {
+    for (int i = 0; i < g->world.door_count; i++) {
       Door *d = &g->world.doors[i];
       if (d->required_item != ITEM_CUTTING_TOOL ||
           d->floor != g->player_floor || d->state != DOOR_LOCKED) {
@@ -1365,7 +1548,12 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
       }
     }
     if (best < 0) {
-      best = DOOR_EAST_OFFICE_CHAIN;
+      if (!g->world.is_custom &&
+          g->world.door_count > DOOR_EAST_OFFICE_CHAIN) {
+        best = DOOR_EAST_OFFICE_CHAIN;
+      } else {
+        return false;
+      }
     }
     return unlock_door_with_item(g, &g->world.doors[best], st);
   }
@@ -1384,7 +1572,7 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
 }
 
 static bool complete_puzzle(Game *g, int pidx) {
-  if (pidx < 0 || pidx >= PUZZLE_COUNT) {
+  if (pidx < 0 || pidx >= g->world.puzzle_count) {
     return false;
   }
   PuzzleSpot *p = &g->world.puzzles[pidx];
@@ -1392,12 +1580,14 @@ static bool complete_puzzle(Game *g, int pidx) {
     auto_discard_spent_items(g);
     return true;
   }
-  if (p->kind == PUZ_DIAL && (p->id == 0 || p->id == 1)) {
+  if (!g->world.is_custom && p->kind == PUZ_DIAL &&
+      (p->id == 0 || p->id == 1)) {
     int other = p->id == 0 ? 1 : 0;
     bool other_solved = g->world.puzzles[other].solved;
     if (!other_solved) {
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pidx);
       if (g->screen != SCR_MAP) {
         open_map(g);
       }
@@ -1412,6 +1602,7 @@ static bool complete_puzzle(Game *g, int pidx) {
     }
     p->solved = true;
     g->puzzles_solved++;
+    trigger_puzzle_links(g, pidx);
     if (g->screen != SCR_MAP) {
       open_map(g);
     }
@@ -1428,6 +1619,7 @@ static bool complete_puzzle(Game *g, int pidx) {
     }
     p->solved = true;
     g->puzzles_solved++;
+    trigger_puzzle_links(g, pidx);
     if (g->screen != SCR_MAP) {
       open_map(g);
     }
@@ -1447,6 +1639,7 @@ static bool complete_puzzle(Game *g, int pidx) {
   }
   p->solved = true;
   g->puzzles_solved++;
+  trigger_puzzle_links(g, pidx);
   if (g->screen != SCR_MAP) {
     open_map(g);
   }
@@ -1467,7 +1660,7 @@ static bool complete_puzzle(Game *g, int pidx) {
 static void do_map_interact(Game *g) {
   if (g->near_kind == NEAR_CONTAINER) {
     int ci = g->near_index;
-    if (ci < 0 || ci >= CONTAINER_COUNT) {
+    if (ci < 0 || ci >= g->world.container_count) {
       return;
     }
     Container *c = &g->world.containers[ci];
@@ -1501,21 +1694,22 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_ITEM) {
     int wi = g->near_index;
-    if (wi < 0 || wi >= WORLD_ITEM_COUNT) {
+    if (wi < 0 || wi >= g->world.item_count) {
       return;
     }
     WorldItem *it = &g->world.items[wi];
     if (it->collected) {
       return;
     }
-    if (it->container_id >= 0 && it->container_id < CONTAINER_COUNT &&
+    if (it->container_id >= 0 &&
+        it->container_id < g->world.container_count &&
         !g->world.containers[it->container_id].opened) {
       return;
     }
     if (it->item == ITEM_MAP_1F) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < ROOM_COUNT; i++) {
+      for (int i = 0; i < g->world.room_count; i++) {
         if (g->world.rooms[i].floor == FLOOR_1F) {
           g->world.rooms[i].outlined = true;
         }
@@ -1526,7 +1720,7 @@ static void do_map_interact(Game *g) {
     if (it->item == ITEM_MAP_B1) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < ROOM_COUNT; i++) {
+      for (int i = 0; i < g->world.room_count; i++) {
         if (g->world.rooms[i].floor == FLOOR_B1) {
           g->world.rooms[i].outlined = true;
         }
@@ -1537,7 +1731,7 @@ static void do_map_interact(Game *g) {
     if (it->item == ITEM_MAP_UPPER) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < ROOM_COUNT; i++) {
+      for (int i = 0; i < g->world.room_count; i++) {
         if (g->world.rooms[i].floor == FLOOR_2F ||
             g->world.rooms[i].floor == FLOOR_3F ||
             g->world.rooms[i].floor == FLOOR_4F) {
@@ -1570,7 +1764,7 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_FILE) {
     int wi = g->near_index;
-    if (wi < 0 || wi >= WORLD_FILE_COUNT) {
+    if (wi < 0 || wi >= g->world.file_count) {
       return;
     }
     WorldFile *wf = &g->world.world_files[wi];
@@ -1590,6 +1784,10 @@ static void do_map_interact(Game *g) {
     return;
   }
   if (g->near_kind == NEAR_FACILITY) {
+    if (g->near_index < 0 ||
+        g->near_index >= g->world.facility_count) {
+      return;
+    }
     Facility *fac = &g->world.facilities[g->near_index];
     if (fac->type == FAC_ITEMBOX) {
       open_item_box(g);
@@ -1603,6 +1801,9 @@ static void do_map_interact(Game *g) {
     return;
   }
   if (g->near_kind == NEAR_DOOR) {
+    if (g->near_index < 0 || g->near_index >= g->world.door_count) {
+      return;
+    }
     Door *d = &g->world.doors[g->near_index];
     if (d->mark == DMARK_VAULT) {
       if (d->horizontal) {
@@ -1618,7 +1819,7 @@ static void do_map_interact(Game *g) {
     if (d->state != DOOR_LOCKED) {
       return;
     }
-    if (d->id == DOOR_LIBRARY_BRIDGE) {
+    if (!g->world.is_custom && d->id == DOOR_LIBRARY_BRIDGE) {
       game_toast(g, "The walkway is broken. Move the bookcases in 2F Library.");
       return;
     }
@@ -1656,8 +1857,14 @@ static void do_map_interact(Game *g) {
         game_toast(g, "Diamond Key is required.");
       } else if (d->required_item == ITEM_SPADE_KEY) {
         game_toast(g, "Spade Key is required.");
-      } else if (d->id == DOOR_COURTYARD) {
+      } else if (!g->world.is_custom && d->id == DOOR_COURTYARD) {
         game_toast(g, "A key is required.");
+      } else if (g->world.is_custom && d->required_item != ITEM_NONE) {
+        const ItemDef *rd = item_def(d->required_item);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Requires %s.",
+                 rd && rd->name ? rd->name : "an item");
+        game_toast(g, buf);
       } else {
         game_toast(g, "An item is required.");
       }
@@ -1684,7 +1891,7 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_WINDOW) {
     int wi = g->near_index;
-    if (wi < 0 || wi >= WINDOW_COUNT) {
+    if (wi < 0 || wi >= g->world.window_count) {
       return;
     }
     WindowSpot *win = &g->world.windows[wi];
@@ -1710,11 +1917,37 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_PUZZLE) {
     int pi = g->near_index;
-    if (pi < 0 || pi >= PUZZLE_COUNT) {
+    if (pi < 0 || pi >= g->world.puzzle_count) {
       return;
     }
     PuzzleSpot *p = &g->world.puzzles[pi];
     if (p->solved) {
+      return;
+    }
+    if (p->required_item != ITEM_NONE) {
+      int slot = game_find_item_slot(g, p->required_item);
+      if (slot < 0) {
+        const ItemDef *rd = item_def(p->required_item);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Requires %s.",
+                 rd && rd->name ? rd->name : "an item");
+        game_toast(g, buf);
+        return;
+      }
+      complete_puzzle(g, pi);
+      return;
+    }
+    if (g->world.is_custom && p->required_file >= 0 &&
+        p->required_file < MAX_WORLD_FILES) {
+      if (!g->file_acquired[p->required_file]) {
+        const FileDef *fd = world_file_def(&g->world, p->required_file);
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Requires file: %s.",
+                 fd && fd->title ? fd->title : "unknown");
+        game_toast(g, buf);
+        return;
+      }
+      complete_puzzle(g, pi);
       return;
     }
     if (p->kind == PUZ_FUSEBOX) {
@@ -1727,7 +1960,8 @@ static void do_map_interact(Game *g) {
       inv_update_count(g);
       p->solved = true;
       g->puzzles_solved++;
-      for (int i = 0; i < DOOR_COUNT; i++) {
+      trigger_puzzle_links(g, pi);
+      for (int i = 0; i < g->world.door_count; i++) {
         if (g->world.doors[i].mark == DMARK_SHUTTER) {
           g->world.doors[i].state = DOOR_UNLOCKED;
           g->world.doors[i].passable = true;
@@ -1739,8 +1973,9 @@ static void do_map_interact(Game *g) {
       return;
     }
     if (p->kind == PUZ_DIAL || p->kind == PUZ_SAFE) {
-      if (p->required_file >= 0 && !g->file_acquired[p->required_file]) {
-        const FileDef *fd = file_def(p->required_file);
+      if (p->required_file >= 0 && p->required_file < MAX_WORLD_FILES &&
+          !g->file_acquired[p->required_file]) {
+        const FileDef *fd = world_file_def(&g->world, p->required_file);
         char buf[160];
         snprintf(buf, sizeof(buf), "Requires file: %s.",
                  fd ? fd->title : "unknown");
@@ -1784,6 +2019,7 @@ static void do_map_interact(Game *g) {
       if (g->medallions_placed == 7) {
         p->solved = true;
         g->puzzles_solved++;
+        trigger_puzzle_links(g, pi);
         g->near_kind = NEAR_NONE;
         game_toast(g, "The secret passage has opened.");
       } else if (added) {
@@ -1812,9 +2048,12 @@ static void do_map_interact(Game *g) {
         return;
       }
       g->inv[slot].used = true;
-      unlock_door(g, DOOR_ARMORY);
+      if (!g->world.is_custom) {
+        unlock_door(g, DOOR_ARMORY);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Inserted USB Dongle Key. Armory door unlocked.");
       auto_discard_spent_items(g);
@@ -1828,9 +2067,12 @@ static void do_map_interact(Game *g) {
       }
       inv_clear_slot(&g->inv[slot]);
       inv_update_count(g);
-      unlock_door(g, DOOR_C4_MAIDEN);
+      if (!g->world.is_custom) {
+        unlock_door(g, DOOR_C4_MAIDEN);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Detonated the C4. Barricade destroyed.");
       auto_discard_spent_items(g);
@@ -1844,10 +2086,13 @@ static void do_map_interact(Game *g) {
       }
       inv_clear_slot(&g->inv[slot]);
       inv_update_count(g);
-      g->bookcase_moved = true;
-      unlock_door(g, DOOR_LIBRARY_BRIDGE);
+      if (!g->world.is_custom) {
+        g->bookcase_moved = true;
+        unlock_door(g, DOOR_LIBRARY_BRIDGE);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Moved the bookcase. Bridge unlocked.");
       auto_discard_spent_items(g);
@@ -1857,6 +2102,7 @@ static void do_map_interact(Game *g) {
       g->elevator_powered = true;
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Express Elevator power restored.");
       auto_discard_spent_items(g);
@@ -1864,9 +2110,12 @@ static void do_map_interact(Game *g) {
     }
     if (p->kind == PUZ_FIRE_VALVE) {
       g->fire_extinguished = true;
-      unlock_door(g, DOOR_ROOF_FIRE);
+      if (!g->world.is_custom) {
+        unlock_door(g, DOOR_ROOF_FIRE);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Water valve opened. Fire extinguished.");
       auto_discard_spent_items(g);
@@ -1879,9 +2128,12 @@ static void do_map_interact(Game *g) {
         return;
       }
       g->inv[slot].used = true;
-      unlock_door(g, DOOR_STEAM_BARRIER);
+      if (!g->world.is_custom) {
+        unlock_door(g, DOOR_STEAM_BARRIER);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Steam shut off.");
       auto_discard_spent_items(g);
@@ -1901,8 +2153,11 @@ static void do_map_interact(Game *g) {
     if (p->kind == PUZ_POWER_PANEL) {
       g->power_panel_seen = true;
       if (g->elec_parts_placed >= 2) {
-        unlock_door(g, DOOR_POWER_PANEL_GATE);
+        if (!g->world.is_custom) {
+          unlock_door(g, DOOR_POWER_PANEL_GATE);
+        }
         p->solved = true;
+        trigger_puzzle_links(g, pi);
         auto_discard_spent_items(g);
         return;
       }
@@ -1920,9 +2175,12 @@ static void do_map_interact(Game *g) {
       }
       inv_update_count(g);
       if (g->elec_parts_placed >= 2) {
-        unlock_door(g, DOOR_POWER_PANEL_GATE);
+        if (!g->world.is_custom) {
+          unlock_door(g, DOOR_POWER_PANEL_GATE);
+        }
         p->solved = true;
         g->puzzles_solved++;
+        trigger_puzzle_links(g, pi);
         g->near_kind = NEAR_NONE;
         game_toast(g, "Power restored. Electronically-locked door opened.");
       } else {
@@ -1939,9 +2197,12 @@ static void do_map_interact(Game *g) {
       }
       g->inv[slot].used = true;
       g->garage_gate_open = true;
-      unlock_door(g, DOOR_GARAGE_EXIT);
+      if (!g->world.is_custom) {
+        unlock_door(g, DOOR_GARAGE_EXIT);
+      }
       p->solved = true;
       g->puzzles_solved++;
+      trigger_puzzle_links(g, pi);
       g->near_kind = NEAR_NONE;
       game_toast(g, "Parking Garage exit gate opened.");
       auto_discard_spent_items(g);
@@ -1950,7 +2211,7 @@ static void do_map_interact(Game *g) {
   }
   if (g->near_kind == NEAR_PORTAL) {
     int pi = g->near_index;
-    if (pi < 0 || pi >= PORTAL_COUNT) {
+    if (pi < 0 || pi >= g->world.portal_count) {
       return;
     }
     PortalSpot *pt = &g->world.portals[pi];
@@ -2180,7 +2441,7 @@ static void doorway_corner_assist(Game *g, const WallSeg *walls, int nwalls,
   const float assist_speed = 22.0f;
   const float range_along = 4.5f;
   const float range_perp = 5.0f;
-  for (int i = 0; i < DOOR_COUNT; i++) {
+  for (int i = 0; i < g->world.door_count; i++) {
     const Door *d = &g->world.doors[i];
     if (d->floor != g->player_floor || d->state != DOOR_UNLOCKED ||
         !d->has_gap) {
@@ -2221,6 +2482,16 @@ static void doorway_corner_assist(Game *g, const WallSeg *walls, int nwalls,
     }
     return;
   }
+}
+
+static bool floor_viewable(const Game *g, FloorId fl) {
+  if (!g->floor_discovered[fl]) {
+    return false;
+  }
+  if (g->world.is_custom && !g->world.floor_has_content[fl]) {
+    return false;
+  }
+  return true;
 }
 
 static void update_map(Game *g, const Input *in, float dt) {
@@ -2326,7 +2597,9 @@ static void update_map(Game *g, const Input *in, float dt) {
     g->turning_in_place = false;
   }
 
-  if (g->player_floor == FLOOR_B1 &&
+  if (!g->world.is_custom &&
+      g->player_floor == FLOOR_B1 &&
+      g->world.room_count > ROOM_PARKING_GARAGE &&
       g->current_room == ROOM_PARKING_GARAGE && g->garage_gate_open &&
       g->py <= GARAGE_EXIT_Y && !g->game_completed) {
     g->game_completed = true;
@@ -2365,7 +2638,7 @@ static void update_map(Game *g, const Input *in, float dt) {
     FloorId discovered[FLOOR_COUNT];
     int nd = 0;
     for (int i = 0; i < norder; i++) {
-      if (g->floor_discovered[order[i]]) {
+      if (floor_viewable(g, order[i])) {
         discovered[nd++] = order[i];
       }
     }
@@ -2386,7 +2659,7 @@ static void update_map(Game *g, const Input *in, float dt) {
     }
     bool ug_available = false;
     for (int i = 0; i < 3; i++) {
-      if (g->floor_discovered[ug_order[i]]) {
+      if (floor_viewable(g, ug_order[i])) {
         ug_available = true;
         break;
       }
@@ -2398,7 +2671,7 @@ static void update_map(Game *g, const Input *in, float dt) {
       AreaId target = (cur == AREA_RPD) ? AREA_UNDERGROUND : AREA_RPD;
       bool picked = false;
       if (floor_area(g->player_floor) == target &&
-          g->floor_discovered[g->player_floor]) {
+          floor_viewable(g, g->player_floor)) {
         g->view_floor = g->player_floor;
         picked = true;
       }
@@ -2406,7 +2679,7 @@ static void update_map(Game *g, const Input *in, float dt) {
         const FloorId *tord = target == AREA_RPD ? rpd_order : ug_order;
         int tn = target == AREA_RPD ? 5 : 3;
         for (int i = 0; i < tn; i++) {
-          if (g->floor_discovered[tord[i]]) {
+          if (floor_viewable(g, tord[i])) {
             g->view_floor = tord[i];
             break;
           }
@@ -2825,7 +3098,7 @@ static void update_items(Game *g, const Input *in) {
 }
 static int build_file_list(const Game *g, int *list) {
   int n = 0;
-  int nfiles = file_def_count();
+  int nfiles = world_file_def_count(&g->world);
   for (int i = 0; i < nfiles && n < MAX_WORLD_FILES; i++) {
     if (g->file_acquired[i]) {
       list[n++] = i;
@@ -2871,7 +3144,7 @@ static void update_files(Game *g, const Input *in) {
     open_map(g);
     return;
   }
-  int pages = ui_file_page_count(g->files_sel);
+  int pages = ui_file_page_count(&g->world, g->files_sel);
   if (pages < 1) pages = 1;
   if (nav_left(in) || kp(in, SAPP_KEYCODE_PAGE_UP)) {
     if (g->files_page > 0) g->files_page--;
@@ -3005,7 +3278,7 @@ static void update_pickup(Game *g, const Input *in) {
   if (!k_confirm(in)) {
     return;
   }
-  if (g->pickup_item < 0 || g->pickup_item >= WORLD_ITEM_COUNT) {
+  if (g->pickup_item < 0 || g->pickup_item >= g->world.item_count) {
     open_map(g);
     return;
   }
@@ -3043,7 +3316,8 @@ static void update_dial(Game *g, const Input *in) {
     g->dial_letters[g->dial_sel] = (char)('A' + v);
   }
   if (k_confirm(in)) {
-    if (g->active_puzzle < 0 || g->active_puzzle >= PUZZLE_COUNT) {
+    if (g->active_puzzle < 0 ||
+        g->active_puzzle >= g->world.puzzle_count) {
       open_map(g);
       return;
     }
@@ -3070,7 +3344,8 @@ static void update_safe(Game *g, const Input *in) {
     g->safe_last_dir = 1;
   }
   if (k_confirm(in)) {
-    if (g->active_puzzle < 0 || g->active_puzzle >= PUZZLE_COUNT) {
+    if (g->active_puzzle < 0 ||
+        g->active_puzzle >= g->world.puzzle_count) {
       open_map(g);
       return;
     }
@@ -3231,21 +3506,27 @@ static void update_complete(Game *g, const Input *in) {
 
 void game_init(Game *g) {
   memset(g, 0, sizeof(*g));
+  r_map_invalidate_floors();
   world_init(&g->world);
   g->screen = SCR_MAP;
   g->active_tab = 0;
   g->ui_fade = 1.0f;
 
-  g->px = PLAYER_START_X;
-  g->py = PLAYER_START_Y;
-  g->facing = 0.0f;
-  g->player_floor = FLOOR_1F;
-  g->view_floor = FLOOR_1F;
-  g->floor_discovered[FLOOR_1F] = true;
+  g->px = g->world.start_x;
+  g->py = g->world.start_y;
+  g->facing = g->world.start_angle;
+  g->player_floor = g->world.start_floor;
+  g->view_floor = g->world.start_floor;
+  g->floor_discovered[g->player_floor] = true;
   g->run_latched = false;
   g->was_moving = false;
   g->turning_in_place = false;
-  g->current_room = ROOM_WEST_COURTYARD;
+  g->current_room =
+      world_room_at(&g->world, g->player_floor, g->px, g->py);
+  if (g->current_room >= 0 && g->current_room < g->world.room_count) {
+    g->world.rooms[g->current_room].revealed = true;
+    g->world.rooms[g->current_room].reveal = 1.0f;
+  }
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;
   g->cam_x = g->px;
@@ -3283,8 +3564,10 @@ void game_init(Game *g) {
 
   memset(g->file_acquired, 0, sizeof(g->file_acquired));
   memset(g->file_unread, 0, sizeof(g->file_unread));
-  g->file_acquired[0] = true;
-  g->file_unread[0] = true;
+  if (!g->world.is_custom && world_file_def_count(&g->world) > 0) {
+    g->file_acquired[0] = true;
+    g->file_unread[0] = true;
+  }
   g->files_sel = 0;
   g->files_page = 0;
 
@@ -3328,8 +3611,8 @@ void game_init(Game *g) {
   g->near_index = -1;
   g->near_action[0] = '\0';
   g->floor_flash_t = 0.0f;
-  g->floor_flash_from = FLOOR_1F;
-  g->floor_flash_to = FLOOR_1F;
+  g->floor_flash_from = g->world.start_floor;
+  g->floor_flash_to = g->world.start_floor;
   g->request_quit = false;
 
   update_rooms(g, 0.0f);

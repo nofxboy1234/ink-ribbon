@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 #include "editor_io.h"
@@ -114,6 +115,10 @@ struct EdApp {
   uint32_t addlink_target = 0;
   int addlink_kind = ELINK_UNLOCKS;
   bool quit_requested = false;
+  bool playtest_windowed = true;
+  pid_t playtest_pid = -1;
+  char status_msg[192] = { 0 };
+  float status_msg_timer = 0.0f;
 
   /* Status / cursor */
   float cursor_world_x = 0.0f;

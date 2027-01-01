@@ -4,7 +4,7 @@ CPPFLAGS := -D_POSIX_C_SOURCE=200809L -Isrc -isystem third_party/sokol -isystem 
 LDLIBS  := -lX11 -lXi -lXcursor -lGL -ldl -lpthread -lm
 
 TARGET  := ink-ribbon
-SRC     := src/main.c src/sokol_impl.c src/renderer.c src/world.c src/game.c src/ui.c
+SRC     := src/main.c src/sokol_impl.c src/renderer.c src/world.c src/custom_level.c src/game.c src/ui.c
 OBJ     := $(SRC:.c=.o)
 DEP     := $(OBJ:.o=.d)
 
@@ -33,8 +33,8 @@ run: $(TARGET)
 
 editor: $(ED_BIN)
 
-$(ED_BIN): $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o
-	$(CXX) $(ED_CXXFLAGS) $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o -o $@ $(LDLIBS)
+$(ED_BIN): $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o src/custom_level.o
+	$(CXX) $(ED_CXXFLAGS) $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o src/custom_level.o -o $@ $(LDLIBS)
 
 editor/%.o: editor/%.cpp
 	$(CXX) $(ED_CXXFLAGS) $(ED_CPPFLAGS) -MMD -MP -c $< -o $@

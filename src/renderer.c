@@ -155,7 +155,7 @@ static const char *s_fs_map =
   "#version 330 core\n"
   "uniform sampler2D u_info_tex;\n"
   "uniform sampler2D u_sdf_tex;\n"
-  "uniform vec4 u_room[80];\n"
+  "uniform vec4 u_room[128];\n"
   "in vec2 v_uv;\n"
   "out vec4 frag_color;\n"
   "void main() {\n"
@@ -167,9 +167,9 @@ static const char *s_fs_map =
   "  vec2 sdfs = texture(u_sdf_tex, v_uv).rg * 63.75;\n"
   "  float d_wall = sdfs.r;\n"
   "  float d_out  = sdfs.g;\n"
-  "  vec4 sa = (ra > 0 && ra < 80) ? u_room[ra] : vec4(0.0);\n"
-  "  vec4 sb = (rb > 0 && rb < 80) ? u_room[rb] : vec4(0.0);\n"
-  "  vec4 so = (ro > 0 && ro < 80) ? u_room[ro] : vec4(0.0);\n"
+  "  vec4 sa = (ra > 0 && ra < 128) ? u_room[ra] : vec4(0.0);\n"
+  "  vec4 sb = (rb > 0 && rb < 128) ? u_room[rb] : vec4(0.0);\n"
+  "  vec4 so = (ro > 0 && ro < 128) ? u_room[ro] : vec4(0.0);\n"
   "  vec3 col = vec3(0.0);\n"
   "  float alpha = 0.0;\n"
   "  if (ra > 0 && sa.w < 0.5) {\n"
@@ -1389,7 +1389,7 @@ bool r_upload_floor_blueprint(int floor, int w, int h,
             int nx = x + dx;
             if (nx < 0 || nx >= w) continue;
             uint8_t nr = rrow[nx];
-            if (nr == 29u || nr == 40u) {
+            if (nr != 0) {
               ro = nr;
               break;
             }
@@ -1439,6 +1439,25 @@ bool r_upload_floor_blueprint(int floor, int w, int h,
   free(info_rgba);
   free(sdf_rg);
   return true;
+}
+
+void r_map_invalidate_floors(void) {
+  if (!s_ready) {
+    s_map_params.enabled = false;
+    return;
+  }
+  for (int i = 0; i < R_MAP_MAX_FLOORS; i++) {
+    if (s_floor_maps[i].uploaded) {
+      sg_destroy_view(s_floor_maps[i].info_view);
+      sg_destroy_image(s_floor_maps[i].info_img);
+      sg_destroy_view(s_floor_maps[i].sdf_view);
+      sg_destroy_image(s_floor_maps[i].sdf_img);
+      s_floor_maps[i].uploaded = false;
+      s_floor_maps[i].w = 0;
+      s_floor_maps[i].h = 0;
+    }
+  }
+  s_map_params.enabled = false;
 }
 
 void r_set_map_params(const MapRenderParams *params) {
