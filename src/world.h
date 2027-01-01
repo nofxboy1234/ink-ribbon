@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define ROOM_COUNT 77
-#define DOOR_COUNT 72
+#define DOOR_COUNT 73
 #define WORLD_ITEM_COUNT 137
 #define FACILITY_COUNT 11
 #define WORLD_FILE_COUNT 15
@@ -29,13 +29,15 @@
 
 #define DOOR_COURTYARD           0
 #define DOOR_EAST_OFFICE_CHAIN   4
-#define DOOR_GARAGE_EXIT         28
-#define DOOR_ROOF_FIRE           46
-#define DOOR_POWER_PANEL_GATE    50
-#define DOOR_ARMORY              56
-#define DOOR_STEAM_BARRIER       59
-#define DOOR_C4_MAIDEN           63
-#define DOOR_LIBRARY_BRIDGE      64
+#define DOOR_EAST_SHUTTER        6
+#define DOOR_GUARDROOM           28
+#define DOOR_GARAGE_EXIT         29
+#define DOOR_ROOF_FIRE           47
+#define DOOR_POWER_PANEL_GATE    51
+#define DOOR_ARMORY              57
+#define DOOR_STEAM_BARRIER       60
+#define DOOR_C4_MAIDEN           64
+#define DOOR_LIBRARY_BRIDGE      65
 
 static inline float ir_clampf(float v, float a, float b) {
   return v < a ? a : (v > b ? b : v);
@@ -216,6 +218,8 @@ typedef struct MapTri {
 typedef struct MapWall {
   float x0, y0, x1, y1;
   float nx, ny;
+  int16_t room_a;
+  int16_t room_b;
   uint8_t flags;
 } MapWall;
 
@@ -234,7 +238,6 @@ typedef struct Room {
   bool initially_revealed;
   bool outline_only;
   int tri_start, tri_count;
-  int wall_start, wall_count;
   float bx0, by0, bx1, by1;
   /* dynamic state */
   bool revealed;
@@ -421,6 +424,7 @@ int file_def_count(void);
 void world_init(World *w);
 const MapTri *world_map_tris(int *out_count);
 const MapWall *world_map_walls(int *out_count);
+const MapWall *world_floor_walls(FloorId floor, int *out_count);
 
 /* Collision helpers */
 int world_room_at(const World *w, FloorId floor, float x, float y);

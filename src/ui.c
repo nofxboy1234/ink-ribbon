@@ -1072,24 +1072,11 @@ static void draw_room_outline_fill(const Room *r, const MapView *m,
   }
 }
 
-static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
-  if (!r->revealed || r->reveal <= 0.001f) {
-    return;
-  }
+static void draw_floor_bevels(const Game *g, const MapView *m) {
   float D = ir_clampf(5.6f * m->z, 1.5f, 44.0f);
-  IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.90f * edge.a);
-  IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
   int nwalls = 0;
-  const MapWall *walls = world_map_walls(&nwalls);
-  int start = r->wall_start;
-  int end = start + r->wall_count;
-  if (start < 0) {
-    start = 0;
-  }
-  if (end > nwalls) {
-    end = nwalls;
-  }
-  for (int k = start; k < end; k++) {
+  const MapWall *walls = world_floor_walls(g->view_floor, &nwalls);
+  for (int k = 0; k < nwalls; k++) {
     const MapWall *mw = &walls[k];
     if ((mw->flags & WALL_VIGNETTE) == 0) {
       continue;
@@ -1098,12 +1085,38 @@ static void draw_room_bevel(const Room *r, const MapView *m, IrColor edge) {
     float sy0 = mv_sy(m, mw->y0);
     float sx1 = mv_sx(m, mw->x1);
     float sy1 = mv_sy(m, mw->y1);
-    float ix0 = sx0 + mw->nx * D;
-    float iy0 = sy0 + mw->ny * D;
-    float ix1 = sx1 + mw->nx * D;
-    float iy1 = sy1 + mw->ny * D;
-    r_quad_col(sx0, sy0, c_edge, sx1, sy1, c_edge,
-               ix1, iy1, c_in, ix0, iy0, c_in);
+    if (mw->room_a >= 0 && mw->room_a < ROOM_COUNT) {
+      const Room *ra = &g->world.rooms[mw->room_a];
+      if (ra->revealed && ra->reveal > 0.001f) {
+        IrColor center, edge;
+        float a;
+        room_colors(ra, &center, &edge, &a);
+        IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.90f * edge.a);
+        IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+        float ix0 = sx0 + mw->nx * D;
+        float iy0 = sy0 + mw->ny * D;
+        float ix1 = sx1 + mw->nx * D;
+        float iy1 = sy1 + mw->ny * D;
+        r_quad_col(sx0, sy0, c_edge, sx1, sy1, c_edge,
+                   ix1, iy1, c_in, ix0, iy0, c_in);
+      }
+    }
+    if (mw->room_b >= 0 && mw->room_b < ROOM_COUNT) {
+      const Room *rb = &g->world.rooms[mw->room_b];
+      if (rb->revealed && rb->reveal > 0.001f) {
+        IrColor center, edge;
+        float a;
+        room_colors(rb, &center, &edge, &a);
+        IrColor c_edge = ir_rgb(edge.r, edge.g, edge.b, 0.90f * edge.a);
+        IrColor c_in = ir_rgb(edge.r, edge.g, edge.b, 0.0f);
+        float ix0 = sx0 - mw->nx * D;
+        float iy0 = sy0 - mw->ny * D;
+        float ix1 = sx1 - mw->nx * D;
+        float iy1 = sy1 - mw->ny * D;
+        r_quad_col(sx0, sy0, c_edge, sx1, sy1, c_edge,
+                   ix1, iy1, c_in, ix0, iy0, c_in);
+      }
+    }
   }
 }
 
@@ -1111,43 +1124,43 @@ static void draw_map_walls(const Game *g, const MapView *m) {
   const World *w = &g->world;
   FloorId vf = g->view_floor;
   int nwalls = 0;
-  const MapWall *walls = world_map_walls(&nwalls);
+  const MapWall *walls = world_floor_walls(vf, &nwalls);
   float t = ir_clampf(0.85f * m->z, 1.0f, 3.0f);
-  for (int i = 0; i < ROOM_COUNT; i++) {
-    const Room *r = &w->rooms[i];
-    if (r->floor != vf) {
-      continue;
-    }
-    bool revealed = r->revealed && r->reveal > 0.001f;
-    bool unpacked_outline = r->outlined && !r->revealed;
-    if (!revealed && !unpacked_outline) {
-      continue;
-    }
-    float a = revealed ? ir_smoothstep(0.0f, 1.0f, r->reveal) : 1.0f;
-    IrColor col = revealed ? ir_hex(0x5c5c53, a) : ir_hex(0x2e2e2a, 1.0f);
-    float th = revealed ? t : 1.0f;
-    int start = r->wall_start;
-    int end = start + r->wall_count;
-    if (start < 0) {
-      start = 0;
-    }
-    if (end > nwalls) {
-      end = nwalls;
-    }
-    for (int k = start; k < end; k++) {
-      const MapWall *mw = &walls[k];
-      uint8_t want = revealed ? WALL_VISUAL
-                              : (WALL_VISUAL | WALL_OUTLINE_ONLY);
-      if ((mw->flags & want) == 0) {
+  for (int k = 0; k < nwalls; k++) {
+    const MapWall *mw = &walls[k];
+    const Room *ra = (mw->room_a >= 0 && mw->room_a < ROOM_COUNT)
+                         ? &w->rooms[mw->room_a]
+                         : NULL;
+    const Room *rb = (mw->room_b >= 0 && mw->room_b < ROOM_COUNT)
+                         ? &w->rooms[mw->room_b]
+                         : NULL;
+    float rev_a = (ra && ra->revealed) ? ra->reveal : 0.0f;
+    float rev_b = (rb && rb->revealed) ? rb->reveal : 0.0f;
+    float rev = ir_maxf(rev_a, rev_b);
+    bool out_a = (ra && ra->outlined && !ra->revealed);
+    bool out_b = (rb && rb->outlined && !rb->revealed);
+    float sx0 = mv_sx(m, mw->x0);
+    float sy0 = mv_sy(m, mw->y0);
+    float sx1 = mv_sx(m, mw->x1);
+    float sy1 = mv_sy(m, mw->y1);
+    if (rev > 0.001f) {
+      if ((mw->flags & WALL_VISUAL) == 0) {
         continue;
       }
-      float sx0 = mv_sx(m, mw->x0);
-      float sy0 = mv_sy(m, mw->y0);
-      float sx1 = mv_sx(m, mw->x1);
-      float sy1 = mv_sy(m, mw->y1);
+      float a = ir_smoothstep(0.0f, 1.0f, rev);
+      IrColor col = ir_hex(0x5c5c53, a);
+      float th = t;
       r_line(sx0, sy0, sx1, sy1, th, col);
       r_rect(sx0 - th * 0.5f, sy0 - th * 0.5f, th, th, col);
       r_rect(sx1 - th * 0.5f, sy1 - th * 0.5f, th, th, col);
+    } else if (out_a || out_b) {
+      if ((mw->flags & (WALL_VISUAL | WALL_OUTLINE_ONLY)) == 0) {
+        continue;
+      }
+      IrColor col = ir_hex(0x2e2e2a, 1.0f);
+      r_line(sx0, sy0, sx1, sy1, 1.0f, col);
+      r_rect(sx0 - 0.5f, sy0 - 0.5f, 1.0f, 1.0f, col);
+      r_rect(sx1 - 0.5f, sy1 - 0.5f, 1.0f, 1.0f, col);
     }
   }
 }
@@ -2206,16 +2219,7 @@ static void draw_map_scene(const Game *g, float lw, float lh, bool show_hud) {
     room_colors(r, &center, &edge, &a);
     draw_room_fill(r, &m, center);
   }
-  for (int i = 0; i < ROOM_COUNT; i++) {
-    const Room *r = &w->rooms[i];
-    if (r->floor != vf || !r->revealed || r->reveal <= 0.001f) {
-      continue;
-    }
-    IrColor center, edge;
-    float a;
-    room_colors(r, &center, &edge, &a);
-    draw_room_bevel(r, &m, edge);
-  }
+  draw_floor_bevels(g, &m);
 
   /* Pass B: stairs, walls, doors */
   for (int s = 0; s < STAIR_COUNT; s++) {

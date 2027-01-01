@@ -1348,8 +1348,26 @@ static bool apply_use_item(Game *g, int ctx, int slot) {
     return unlock_door_with_item(g, &g->world.doors[DOOR_COURTYARD], st);
   }
   if (ctx == USE_DOOR10 && st->id == ITEM_CUTTING_TOOL) {
-    return unlock_door_with_item(g, &g->world.doors[DOOR_EAST_OFFICE_CHAIN],
-                                 st);
+    int best = -1;
+    float best_d2 = 0.0f;
+    for (int i = 0; i < DOOR_COUNT; i++) {
+      Door *d = &g->world.doors[i];
+      if (d->required_item != ITEM_CUTTING_TOOL ||
+          d->floor != g->player_floor || d->state != DOOR_LOCKED) {
+        continue;
+      }
+      float dx = g->px - d->x;
+      float dy = g->py - d->y;
+      float d2 = dx * dx + dy * dy;
+      if (best < 0 || d2 < best_d2) {
+        best = i;
+        best_d2 = d2;
+      }
+    }
+    if (best < 0) {
+      best = DOOR_EAST_OFFICE_CHAIN;
+    }
+    return unlock_door_with_item(g, &g->world.doors[best], st);
   }
   if (ctx == USE_TYPEWRITER && st->id == ITEM_INK_RIBBON && st->count > 0) {
     g->save_sel = 0;
@@ -1587,7 +1605,13 @@ static void do_map_interact(Game *g) {
   if (g->near_kind == NEAR_DOOR) {
     Door *d = &g->world.doors[g->near_index];
     if (d->mark == DMARK_VAULT) {
-      teleport_player(g, d->floor, d->x + 6.0f, d->y);
+      if (d->horizontal) {
+        float ny = (g->py < d->y) ? (d->y + 6.0f) : (d->y - 6.0f);
+        teleport_player(g, d->floor, d->x, ny);
+      } else {
+        float nx = (g->px < d->x) ? (d->x + 6.0f) : (d->x - 6.0f);
+        teleport_player(g, d->floor, nx, d->y);
+      }
       g->near_kind = NEAR_NONE;
       return;
     }

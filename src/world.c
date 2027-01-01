@@ -784,6 +784,19 @@ const MapWall *world_map_walls(int *out_count) {
   return g_map_walls;
 }
 
+const MapWall *world_floor_walls(FloorId floor, int *out_count) {
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT) {
+    if (out_count) {
+      *out_count = 0;
+    }
+    return NULL;
+  }
+  if (out_count) {
+    *out_count = g_floor_wall_count[floor];
+  }
+  return &g_map_walls[g_floor_wall_start[floor]];
+}
+
 void world_init(World *w) {
   memset(w, 0, sizeof(*w));
   for (int i = 0; i < ROOM_COUNT; i++) {
@@ -799,8 +812,6 @@ void world_init(World *w) {
     r->outline_only = s->outline_only;
     r->tri_start = s->tri_start;
     r->tri_count = s->tri_count;
-    r->wall_start = s->wall_start;
-    r->wall_count = s->wall_count;
     r->bx0 = s->bx0;
     r->by0 = s->by0;
     r->bx1 = s->bx1;
@@ -1130,18 +1141,14 @@ static void drop_short_walls_near_door(WallSeg *walls, int *n, int cap,
 int world_build_collision(const World *w, FloorId floor, const Door *doors,
                           WallSeg *out, int max_walls) {
   int n = 0;
-  for (int i = 0; i < ROOM_COUNT; i++) {
-    const Room *r = &w->rooms[i];
-    if (r->floor != floor || r->outline_only) {
+  int nw = 0;
+  const MapWall *fw = world_floor_walls(floor, &nw);
+  for (int k = 0; k < nw && n < max_walls; k++) {
+    const MapWall *mw = &fw[k];
+    if ((mw->flags & WALL_SOLID) == 0) {
       continue;
     }
-    for (int k = 0; k < r->wall_count && n < max_walls; k++) {
-      const MapWall *mw = &g_map_walls[r->wall_start + k];
-      if ((mw->flags & WALL_SOLID) == 0) {
-        continue;
-      }
-      out[n++] = (WallSeg){ mw->x0, mw->y0, mw->x1, mw->y1, 0 };
-    }
+    out[n++] = (WallSeg){ mw->x0, mw->y0, mw->x1, mw->y1, 0 };
   }
   for (int i = 0; i < CONTAINER_COUNT && n + 4 <= max_walls; i++) {
     const Container *c = &w->containers[i];
