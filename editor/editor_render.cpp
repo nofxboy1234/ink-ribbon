@@ -1747,6 +1747,7 @@ static ImU32 link_color(int kind, float a) {
     case ELINK_TRIGGERS: return col_hex(0x4fd7e0, a);
     case ELINK_CONNECTS: return col_hex(0xff9640, a);
     case ELINK_COMBINES: return col_hex(0xff7cc2, a);
+    case ELINK_REVEALS: return col_hex(0x38e89c, a);
     default: return col_hex(0xffffff, a);
   }
 }
@@ -2673,6 +2674,118 @@ static void draw_ghosts(const MapDraw &m) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Progressive map section overlay                                     */
+/* ------------------------------------------------------------------ */
+
+static ImU32 section_accent_color(const EdRoom &r, float a) {
+  if (r.initially_revealed) return col_hex(0x38e89c, a);
+  if (r.reveal_section.empty()) {
+    if (r.initially_outlined) return col_hex(0x98a8b8, a);
+    static const uint32_t kStageCols[6] = {
+      0x5cc8ff, 0xf2c14e, 0xff8a5b, 0xc38cff, 0x72e0b0, 0xf272a8
+    };
+    int idx = r.reveal_order >= 0 ? (r.reveal_order % 6) : 0;
+    return col_hex(kStageCols[idx], a);
+  }
+  uint32_t h = 2166136261u;
+  for (unsigned char ch : r.reveal_section) {
+    h ^= (uint32_t)ch;
+    h *= 16777619u;
+  }
+  static const uint32_t kSecCols[8] = {
+    0x48d8ff, 0xf2c14e, 0xff7e5f, 0xc48cff,
+    0x5ee68a, 0xff7cc2, 0x7aa2ff, 0xe8d45c
+  };
+  return col_hex(kSecCols[h % 8u], a);
+}
+
+static void draw_reveal_sections_overlay(const MapDraw &m) {
+  const EdApp &app = *m.app;
+  if (app.preview_mode || !app.show_reveal_sections) return;
+  ImDrawList *dl = m.dl;
+  ImFont *font = ImGui::GetFont();
+  float fsz = 12.0f;
+
+  for (const auto &r : app.proj.rooms) {
+    if (r.floor != app.cur_floor || r.poly.size() < 3) continue;
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(r, flat);
+    if (flat.size() < 3) continue;
+
+    bool stage_hidden = (app.reveal_preview_stage >= 0) &&
+                        !r.initially_revealed &&
+                        (r.reveal_order > app.reveal_preview_stage);
+    ImU32 accent = section_accent_color(r, stage_hidden ? 0.32f : 0.92f);
+
+    if (stage_hidden) {
+      /* Dim rooms not yet loaded at the current preview stage. */
+      float minx = flat[0].x, maxx = flat[0].x;
+      float miny = flat[0].y, maxy = flat[0].y;
+      for (const auto &pt : flat) {
+        if (pt.x < minx) minx = pt.x;
+        if (pt.x > maxx) maxx = pt.x;
+        if (pt.y < miny) miny = pt.y;
+        if (pt.y > maxy) maxy = pt.y;
+      }
+      ImVec2 p0 = ms(m, minx, miny);
+      ImVec2 p1 = ms(m, maxx, maxy);
+      dl->AddRectFilled(p0, p1, col_rgba(4, 5, 7, 170));
+    }
+
+    draw_room_polyline(m, flat, accent, stage_hidden ? 1.2f : 2.2f);
+
+    /* Compute badge anchor cleanly near label/centroid. */
+    Vec2 anchor{ r.label_x, r.label_y };
+    if (std::fabs(anchor.x) < 1.0f && std::fabs(anchor.y) < 1.0f) {
+      float sx = 0.0f, sy = 0.0f;
+      for (const auto &pt : flat) { sx += pt.x; sy += pt.y; }
+      anchor.x = sx / (float)flat.size();
+      anchor.y = sy / (float)flat.size();
+    }
+    ImVec2 c = ms(m, anchor.x, anchor.y);
+    c.y -= 16.0f;
+    char badge[96];
+    if (r.initially_revealed) {
+      if (!r.reveal_section.empty()) {
+        snprintf(badge, sizeof(badge), "START | %s", r.reveal_section.c_str());
+      } else {
+        snprintf(badge, sizeof(badge), "START");
+      }
+    } else if (!r.reveal_section.empty()) {
+      snprintf(badge, sizeof(badge), "S%d: %s", r.reveal_order,
+               r.reveal_section.c_str());
+    } else if (r.initially_outlined) {
+      snprintf(badge, sizeof(badge), "OUTLINE (S%d)", r.reveal_order);
+    } else {
+      snprintf(badge, sizeof(badge), "S%d", r.reveal_order);
+    }
+    ImVec2 ts = font->CalcTextSizeA(fsz, FLT_MAX, 0.0f, badge);
+    ImVec2 b0(c.x - ts.x * 0.5f - 5.0f, c.y - ts.y * 0.5f - 2.0f);
+    ImVec2 b1(c.x + ts.x * 0.5f + 5.0f, c.y + ts.y * 0.5f + 2.0f);
+    dl->AddRectFilled(b0, b1, col_rgba(8, 12, 16, stage_hidden ? 150 : 225), 3.0f);
+    dl->AddRect(b0, b1, accent, 3.0f, 0, 1.1f);
+    dl->AddText(font, fsz, ImVec2(b0.x + 5.0f, b0.y + 2.0f), accent, badge);
+  }
+
+  /* Canvas pill indicator */
+  char pill[96];
+  if (app.reveal_preview_stage >= 0) {
+    snprintf(pill, sizeof(pill), "Sections [M] - Preview Stage <= %d",
+             app.reveal_preview_stage);
+  } else {
+    snprintf(pill, sizeof(pill), "Sections [M] - Showing All Stages");
+  }
+  ImVec2 ts = font->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, pill);
+  float py = m.canvas_t + (app.onion_enabled ? 38.0f : 12.0f);
+  ImVec2 p0(m.canvas_l + 12.0f, py);
+  ImVec2 p1(p0.x + ts.x + 14.0f, p0.y + ts.y + 6.0f);
+  dl->AddRectFilled(p0, p1, col_rgba(10, 26, 20, 225), 3.0f);
+  dl->AddRect(p0, p1, col_hex(0x38e89c, 0.85f), 3.0f, 0, 1.2f);
+  dl->AddText(font, 13.0f, ImVec2(p0.x + 7.0f, p0.y + 3.0f),
+              col_hex(0x88ffca, 0.98f), pill);
+}
+
+/* ------------------------------------------------------------------ */
 /* Public draw-list builder                                            */
 /* ------------------------------------------------------------------ */
 
@@ -2780,6 +2893,9 @@ void ed_render_build_drawlist(EdApp &app) {
   }
 
   if (app.onion_on_top) draw_onion_floor(m, app);
+  if (!app.preview_mode && app.show_reveal_sections) {
+    draw_reveal_sections_overlay(m);
+  }
 
   /* Player start (editor gizmo; hidden in clean preview) */
   if (!app.preview_mode && app.proj.player_start.floor == app.cur_floor) {

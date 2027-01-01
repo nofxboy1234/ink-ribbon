@@ -241,6 +241,8 @@ typedef struct Room {
   float label_size; /* 0 = default 15px-equivalent */
   FloorId floor;
   bool initially_revealed;
+  bool initially_outlined;
+  int reveal_group;
   bool outline_only;
   float bx0, by0, bx1, by1;
   int color_mode; /* 0 = auto, 1 = blue completed, 2 = red searching */
@@ -416,7 +418,8 @@ typedef enum WorldLinkKind {
   WLINK_SOLVES = 2,
   WLINK_TRIGGERS = 3,
   WLINK_CONNECTS = 4,
-  WLINK_COMBINES = 5
+  WLINK_COMBINES = 5,
+  WLINK_REVEALS = 6
 } WorldLinkKind;
 
 typedef enum WorldObjType {

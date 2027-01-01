@@ -26,6 +26,8 @@ static bool s_import_game = false;
 static int s_floor_arg = -1;
 static int s_onion_floor_arg = -1;
 static bool s_preview_flag = false;
+static bool s_sections_flag = false;
+static int s_sections_stage = -1;
 static bool s_no_ref = false;
 static float s_ref_opacity_override = -1.0f;
 static int s_frame_count = 0;
@@ -101,6 +103,10 @@ static void app_init(void) {
   }
   if (s_preview_flag) {
     s_app.preview_mode = true;
+  }
+  if (s_sections_flag) {
+    s_app.show_reveal_sections = true;
+    s_app.reveal_preview_stage = s_sections_stage;
   }
   EdFloor *fl = ed_floor_by_index(s_app.proj, s_app.cur_floor);
   if (fl) {
@@ -183,6 +189,11 @@ sapp_desc sokol_main(int argc, char *argv[]) {
       if (fl >= 0) s_onion_floor_arg = fl;
     } else if (strcmp(argv[i], "--preview") == 0) {
       s_preview_flag = true;
+    } else if (strcmp(argv[i], "--sections") == 0) {
+      s_sections_flag = true;
+    } else if (strcmp(argv[i], "--section-stage") == 0 && i + 1 < argc) {
+      s_sections_flag = true;
+      s_sections_stage = atoi(argv[++i]);
     } else if (strcmp(argv[i], "--no-ref") == 0) {
       s_no_ref = true;
     } else if (strcmp(argv[i], "--ref-opacity") == 0 && i + 1 < argc) {

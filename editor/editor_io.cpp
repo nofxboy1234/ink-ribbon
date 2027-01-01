@@ -171,6 +171,9 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_num(f, "label_y", o.label_y, 3, true);
     jw_kv_num(f, "label_size", o.label_size, 3, true);
     jw_kv_bool(f, "initially_revealed", o.initially_revealed, 3, true);
+    jw_kv_bool(f, "initially_outlined", o.initially_outlined, 3, true);
+    jw_kv_str(f, "reveal_section", o.reveal_section, 3, true);
+    jw_kv_int(f, "reveal_order", o.reveal_order, 3, true);
     jw_kv_bool(f, "outline_only", o.outline_only, 3, true);
     jw_kv_int(f, "color_mode", o.color_mode, 3, true);
     jw_kv_bool(f, "auto_walls", o.auto_walls, 3, true);
@@ -792,6 +795,10 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.label_size = (float)j_num(&v, "label_size", 0.0);
         if (o.label_size <= 0.5f) o.label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
         o.initially_revealed = j_bool(&v, "initially_revealed", true);
+        o.initially_outlined = j_bool(&v, "initially_outlined", false);
+        o.reveal_section = j_str(&v, "reveal_section", "");
+        o.reveal_order = j_int(&v, "reveal_order", 0);
+        if (o.reveal_order < 0) o.reveal_order = 0;
         o.outline_only = j_bool(&v, "outline_only", false);
         o.color_mode = j_int(&v, "color_mode", 0);
         o.auto_walls = j_bool(&v, "auto_walls", true);

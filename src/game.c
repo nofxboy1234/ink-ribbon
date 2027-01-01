@@ -976,14 +976,85 @@ static void update_doors(Game *g) {
   }
 }
 
+static void reveal_room_and_section(Game *g, int room_idx, bool instant) {
+  if (room_idx < 0 || room_idx >= g->world.room_count) {
+    return;
+  }
+  int queue[MAX_ROOMS];
+  bool seen[MAX_ROOMS];
+  memset(seen, 0, sizeof(seen));
+  int head = 0, tail = 0;
+  queue[tail++] = room_idx;
+  seen[room_idx] = true;
+  while (head < tail) {
+    int cur = queue[head++];
+    Room *r = &g->world.rooms[cur];
+    if (!r->revealed) {
+      r->revealed = true;
+      r->reveal = instant ? 1.0f : 0.0f;
+    } else if (instant && r->reveal < 1.0f) {
+      r->reveal = 1.0f;
+    }
+    g->floor_discovered[r->floor] = true;
+    if (r->reveal_group > 0) {
+      for (int j = 0; j < g->world.room_count; j++) {
+        if (!seen[j] && g->world.rooms[j].reveal_group == r->reveal_group) {
+          seen[j] = true;
+          if (tail < MAX_ROOMS) queue[tail++] = j;
+        }
+      }
+    }
+    for (int i = 0; i < g->world.link_count; i++) {
+      const WorldLink *lk = &g->world.links[i];
+      if (lk->kind == WLINK_REVEALS &&
+          lk->from_type == WOBJ_ROOM && lk->from_idx == cur &&
+          lk->to_type == WOBJ_ROOM &&
+          lk->to_idx >= 0 && lk->to_idx < g->world.room_count &&
+          !seen[lk->to_idx]) {
+        seen[lk->to_idx] = true;
+        if (tail < MAX_ROOMS) queue[tail++] = lk->to_idx;
+      }
+    }
+  }
+}
+
+static bool trigger_reveal_links(Game *g, WorldObjType from_type, int from_idx,
+                                 bool outline_only) {
+  bool any = false;
+  for (int i = 0; i < g->world.link_count; i++) {
+    const WorldLink *lk = &g->world.links[i];
+    if (lk->kind != WLINK_REVEALS ||
+        lk->from_type != from_type || lk->from_idx != from_idx) {
+      continue;
+    }
+    if (lk->to_type == WOBJ_ROOM &&
+        lk->to_idx >= 0 && lk->to_idx < g->world.room_count) {
+      any = true;
+      if (outline_only) {
+        Room *tr = &g->world.rooms[lk->to_idx];
+        tr->outlined = true;
+        if (tr->reveal_group > 0) {
+          for (int j = 0; j < g->world.room_count; j++) {
+            if (g->world.rooms[j].reveal_group == tr->reveal_group) {
+              g->world.rooms[j].outlined = true;
+            }
+          }
+        }
+      } else {
+        reveal_room_and_section(g, lk->to_idx, false);
+      }
+    }
+  }
+  return any;
+}
+
 static void update_rooms(Game *g, float dt) {
   int room = world_room_at(&g->world, g->player_floor, g->px, g->py);
   g->current_room = room;
   if (room >= 0) {
     Room *r = &g->world.rooms[room];
     if (!r->revealed) {
-      r->revealed = true;
-      r->reveal = 0.0f;
+      reveal_room_and_section(g, room, false);
     }
     g->floor_discovered[r->floor] = true;
     if (!g->world.is_custom && room == ROOM_PRIVATE_COLLECTION) {
@@ -1466,7 +1537,7 @@ static void unlock_door(Game *g, int door_index) {
   Door *d = &g->world.doors[door_index];
   d->state = DOOR_UNLOCKED;
   d->passable = d->has_gap;
-  (void)g;
+  trigger_reveal_links(g, WOBJ_DOOR, door_index, false);
 }
 
 static void trigger_puzzle_links(Game *g, int pidx) {
@@ -1482,11 +1553,13 @@ static void trigger_puzzle_links(Game *g, int pidx) {
       Door *d = &g->world.doors[lk->to_idx];
       d->state = DOOR_UNLOCKED;
       d->passable = d->has_gap;
+      trigger_reveal_links(g, WOBJ_DOOR, lk->to_idx, false);
     } else if (lk->to_type == WOBJ_PORTAL && lk->to_idx >= 0 &&
                lk->to_idx < g->world.portal_count) {
       g->world.portals[lk->to_idx].lock_flag = 0;
     }
   }
+  trigger_reveal_links(g, WOBJ_PUZZLE, pidx, false);
 }
 
 static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
@@ -1500,6 +1573,12 @@ static bool unlock_door_with_item(Game *g, Door *d, ItemStack *st) {
   }
   d->state = DOOR_UNLOCKED;
   d->passable = d->has_gap;
+  {
+    int didx = (int)(d - g->world.doors);
+    if (didx >= 0 && didx < g->world.door_count) {
+      trigger_reveal_links(g, WOBJ_DOOR, didx, false);
+    }
+  }
   g->near_kind = NEAR_NONE;
   if (g->screen != SCR_MAP) {
     open_map(g);
@@ -1709,9 +1788,11 @@ static void do_map_interact(Game *g) {
     if (it->item == ITEM_MAP_1F) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < g->world.room_count; i++) {
-        if (g->world.rooms[i].floor == FLOOR_1F) {
-          g->world.rooms[i].outlined = true;
+      if (!trigger_reveal_links(g, WOBJ_ITEM, wi, true)) {
+        for (int i = 0; i < g->world.room_count; i++) {
+          if (g->world.rooms[i].floor == FLOOR_1F) {
+            g->world.rooms[i].outlined = true;
+          }
         }
       }
       game_toast(g, "Obtained Police Station 1F Map.");
@@ -1720,9 +1801,11 @@ static void do_map_interact(Game *g) {
     if (it->item == ITEM_MAP_B1) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < g->world.room_count; i++) {
-        if (g->world.rooms[i].floor == FLOOR_B1) {
-          g->world.rooms[i].outlined = true;
+      if (!trigger_reveal_links(g, WOBJ_ITEM, wi, true)) {
+        for (int i = 0; i < g->world.room_count; i++) {
+          if (g->world.rooms[i].floor == FLOOR_B1) {
+            g->world.rooms[i].outlined = true;
+          }
         }
       }
       game_toast(g, "Obtained Police Station B1 Map.");
@@ -1731,11 +1814,13 @@ static void do_map_interact(Game *g) {
     if (it->item == ITEM_MAP_UPPER) {
       it->collected = true;
       g->near_kind = NEAR_NONE;
-      for (int i = 0; i < g->world.room_count; i++) {
-        if (g->world.rooms[i].floor == FLOOR_2F ||
-            g->world.rooms[i].floor == FLOOR_3F ||
-            g->world.rooms[i].floor == FLOOR_4F) {
-          g->world.rooms[i].outlined = true;
+      if (!trigger_reveal_links(g, WOBJ_ITEM, wi, true)) {
+        for (int i = 0; i < g->world.room_count; i++) {
+          if (g->world.rooms[i].floor == FLOOR_2F ||
+              g->world.rooms[i].floor == FLOOR_3F ||
+              g->world.rooms[i].floor == FLOOR_4F) {
+            g->world.rooms[i].outlined = true;
+          }
         }
       }
       game_toast(g, "Obtained Police Station Upper Floors Map.");
@@ -1760,6 +1845,7 @@ static void do_map_interact(Game *g) {
     }
     it->collected = true;
     g->near_kind = NEAR_NONE;
+    trigger_reveal_links(g, WOBJ_ITEM, wi, false);
     return;
   }
   if (g->near_kind == NEAR_FILE) {
@@ -3523,9 +3609,13 @@ void game_init(Game *g) {
   g->turning_in_place = false;
   g->current_room =
       world_room_at(&g->world, g->player_floor, g->px, g->py);
+  for (int i = 0; i < g->world.room_count; i++) {
+    if (g->world.rooms[i].initially_revealed) {
+      reveal_room_and_section(g, i, true);
+    }
+  }
   if (g->current_room >= 0 && g->current_room < g->world.room_count) {
-    g->world.rooms[g->current_room].revealed = true;
-    g->world.rooms[g->current_room].reveal = 1.0f;
+    reveal_room_and_section(g, g->current_room, true);
   }
   g->zoom = DEFAULT_ZOOM;
   g->zoom_target = DEFAULT_ZOOM;

@@ -88,6 +88,7 @@ enum EdLinkKind {
   ELINK_TRIGGERS = 3,
   ELINK_CONNECTS = 4,
   ELINK_COMBINES = 5,
+  ELINK_REVEALS = 6,
   ELINK_COUNT
 };
 
@@ -137,6 +138,9 @@ struct EdRoom {
   float label_y = 0.0f;
   float label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
   bool initially_revealed = true;
+  bool initially_outlined = false;
+  std::string reveal_section;
+  int reveal_order = 0;
   bool outline_only = false;
   int color_mode = 0; /* 0=Auto, 1=Blue Completed, 2=Red Searching */
   bool auto_walls = true;

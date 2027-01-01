@@ -124,7 +124,17 @@ struct EdApp {
   bool new_room_auto_walls = true;
   bool new_room_outline_only = false;
   bool new_room_auto_union = false;
+  bool new_room_initially_revealed = false;
+  bool new_room_initially_outlined = false;
+  char new_room_reveal_section[64] = { 0 };
+  int new_room_reveal_order = 0;
   float new_room_label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
+
+  /* Progressive map section visualization & batch editing */
+  bool show_reveal_sections = false;
+  int reveal_preview_stage = -1; /* -1 = all stages; >= 0 = preview up to stage */
+  char batch_reveal_section[64] = { 0 };
+  int batch_reveal_order = 0;
 
   /* UI state */
   int right_tab = 0; /* 0=Inspector, 1=Outliner */

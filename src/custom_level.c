@@ -628,7 +628,26 @@ typedef struct Ctx {
   float fmaxx[FLOOR_COUNT], fmaxy[FLOOR_COUNT];
   int floor_lut[FLOOR_COUNT];
   bool file_used[MAX_WORLD_FILES];
+  char section_names[MAX_ROOMS][64];
+  int section_count;
 } Ctx;
+
+static int intern_reveal_section(Ctx *c, const char *name) {
+  if (!name || !name[0]) {
+    return 0;
+  }
+  for (int i = 0; i < c->section_count; i++) {
+    if (strcmp(c->section_names[i], name) == 0) {
+      return i + 1;
+    }
+  }
+  if (c->section_count >= MAX_ROOMS) {
+    return 0;
+  }
+  int idx = c->section_count++;
+  snprintf(c->section_names[idx], sizeof(c->section_names[idx]), "%s", name);
+  return idx + 1;
+}
 
 static void ctx_free(Ctx *c) {
   for (int i = 0; i < c->nrooms; i++) {
@@ -886,6 +905,8 @@ static int parse_rooms(Ctx *c, const JVal *root) {
     r->label_size = lsize;
     r->floor = (FloorId)fl;
     r->initially_revealed = jv_bool(v, "initially_revealed", true);
+    r->initially_outlined = jv_bool(v, "initially_outlined", false);
+    r->reveal_group = intern_reveal_section(c, jv_str(v, "reveal_section", ""));
     r->outline_only = jv_bool(v, "outline_only", false);
     r->color_mode = jv_int(v, "color_mode", 0);
     if (r->color_mode < 0 || r->color_mode > 2) {
@@ -893,7 +914,7 @@ static int parse_rooms(Ctx *c, const JVal *root) {
     }
     r->revealed = r->initially_revealed;
     r->reveal = r->revealed ? 1.0f : 0.0f;
-    r->outlined = false;
+    r->outlined = r->initially_outlined;
     r->search_mix = r->color_mode == 2 ? 1.0f : 0.0f;
 
     CRoom cr;
@@ -1374,7 +1395,7 @@ static void parse_containers(Ctx *c, const JVal *root) {
     ct->id = idx;
     int kind = jv_int(v, "kind", 0);
     if (kind < 0) kind = 0;
-    if (kind > 5) kind = 5;
+    if (kind > WLINK_REVEALS) kind = WLINK_REVEALS;
     ct->kind = (ContainerKind)kind;
     ct->name = arena_strdup(jv_str(v, "name", "Container"));
     float px = (float)jv_num(v, "x", 0.0);
@@ -1629,7 +1650,7 @@ static void apply_links(Ctx *c, const JVal *root) {
     uint32_t to_uid = jv_uid(v, "to_uid", 0);
     int kind = jv_int(v, "kind", 0);
     if (kind < 0) kind = 0;
-    if (kind > 5) kind = 5;
+    if (kind > WLINK_REVEALS) kind = WLINK_REVEALS;
     const UidReg *fr = find_uid(c, from_uid);
     const UidReg *to = find_uid(c, to_uid);
     if (!fr || !to) {

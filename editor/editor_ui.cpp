@@ -261,6 +261,7 @@ static const char *link_kind_name(int k) {
     case ELINK_TRIGGERS: return "Triggers";
     case ELINK_CONNECTS: return "Connects";
     case ELINK_COMBINES: return "Combines";
+    case ELINK_REVEALS: return "Reveals";
     default: return "Link";
   }
 }
@@ -1618,7 +1619,10 @@ static void commit_room_poly(EdApp &app) {
   Vec2 c = poly_centroid(app.draft_pts);
   r.label_x = c.x;
   r.label_y = c.y;
-  r.initially_revealed = true;
+  r.initially_revealed = app.new_room_initially_revealed;
+  r.initially_outlined = app.new_room_initially_outlined;
+  r.reveal_section = app.new_room_reveal_section;
+  r.reveal_order = app.new_room_reveal_order;
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
@@ -1824,6 +1828,9 @@ static void process_hotkeys(EdApp &app) {
   if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
     ed_onion_set_enabled(app, !app.onion_enabled);
   }
+  if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
+    app.show_reveal_sections = !app.show_reveal_sections;
+  }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
     if (app.proj.current_path.empty()) {
       app.modal = 2;
@@ -1950,7 +1957,10 @@ static void create_room_rect(EdApp &app, Vec2 a, Vec2 b) {
   r.label = r.name;
   r.label_x = (x0 + x1) * 0.5f;
   r.label_y = (y0 + y1) * 0.5f;
-  r.initially_revealed = true;
+  r.initially_revealed = app.new_room_initially_revealed;
+  r.initially_outlined = app.new_room_initially_outlined;
+  r.reveal_section = app.new_room_reveal_section;
+  r.reveal_order = app.new_room_reveal_order;
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
@@ -2804,6 +2814,13 @@ static void ui_tool_options(EdApp &app) {
       const char *modes[3] = { "Auto", "Blue Completed", "Red Searching" };
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Color mode", &app.new_room_color, modes, 3);
+      ImGui::SeparatorText("Progressive Loading");
+      ImGui::Checkbox("Initially revealed", &app.new_room_initially_revealed);
+      ImGui::Checkbox("Initially outlined", &app.new_room_initially_outlined);
+      ImGui::InputText("Map section", app.new_room_reveal_section,
+                       sizeof(app.new_room_reveal_section));
+      ImGui::InputInt("Reveal stage", &app.new_room_reveal_order, 1, 1);
+      if (app.new_room_reveal_order < 0) app.new_room_reveal_order = 0;
       break;
     }
     case TOOL_WALL: {
@@ -3032,14 +3049,15 @@ static void ui_tool_options(EdApp &app) {
       break;
     }
     case TOOL_LINK: {
-      static const char *kinds[6] = { "Unlocks (Item -> Door/Container/Puzzle)",
+      static const char *kinds[7] = { "Unlocks (Item -> Door/Container/Puzzle)",
                                       "Contains (Container/Puzzle -> Item)",
                                       "Solves (File/Hint -> Puzzle)",
                                       "Triggers (Puzzle -> Door/Portal)",
                                       "Connects (Portal/Stair -> Target)",
-                                      "Combines (Item <-> Item)" };
+                                      "Combines (Item <-> Item)",
+                                      "Reveals (Room/Door/Item/Puzzle -> Room)" };
       ImGui::SetNextItemWidth(-1.0f);
-      ImGui::Combo("Link kind", &app.link_kind, kinds, 6);
+      ImGui::Combo("Link kind", &app.link_kind, kinds, 7);
       ImGui::TextWrapped("%s", tool_hint(TOOL_LINK));
       break;
     }
@@ -3104,10 +3122,10 @@ static void ui_links_section(EdApp &app, uint32_t uid) {
 
   ImGui::Spacing();
   ImGui::SeparatorText("Add Link");
-  static const char *lk[6] = { "Unlocks", "Contains", "Solves",
-                               "Triggers", "Connects", "Combines" };
+  static const char *lk[7] = { "Unlocks", "Contains", "Solves",
+                               "Triggers", "Connects", "Combines", "Reveals" };
   ImGui::SetNextItemWidth(-1.0f);
-  ImGui::Combo("Link kind##add", &app.addlink_kind, lk, 6);
+  ImGui::Combo("Link kind##add", &app.addlink_kind, lk, 7);
   ImGui::InputText("Link note", app.addlink_note, sizeof(app.addlink_note));
   ImGui::InputText("Search objects", app.addlink_search,
                    sizeof(app.addlink_search));
@@ -3186,7 +3204,49 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (room_label_size_ui("insp_room_label_size", &o->label_size)) {
       app.editing_inspector = true;
     }
+    ImGui::SeparatorText("Progressive Map Loading");
     if (ImGui::Checkbox("Initially revealed", &o->initially_revealed)) app.editing_inspector = true;
+    if (ImGui::Checkbox("Initially outlined", &o->initially_outlined)) app.editing_inspector = true;
+    if (input_string("Map section", o->reveal_section)) app.editing_inspector = true;
+    {
+      std::vector<std::string> sections;
+      for (const auto &rm : app.proj.rooms) {
+        if (rm.reveal_section.empty()) continue;
+        if (std::find(sections.begin(), sections.end(), rm.reveal_section) ==
+            sections.end()) {
+          sections.push_back(rm.reveal_section);
+        }
+      }
+      if (!sections.empty()) {
+        const char *prev = o->reveal_section.empty()
+                               ? "(None — solo room)"
+                               : o->reveal_section.c_str();
+        if (ImGui::BeginCombo("Assign section", prev)) {
+          if (ImGui::Selectable("(None — solo room)",
+                                o->reveal_section.empty())) {
+            app.proj.push_undo();
+            o = find_uid(app.proj.rooms, uid);
+            if (o) o->reveal_section.clear();
+          }
+          for (const auto &sec : sections) {
+            if (ImGui::Selectable(sec.c_str(), o && o->reveal_section == sec)) {
+              app.proj.push_undo();
+              o = find_uid(app.proj.rooms, uid);
+              if (o) o->reveal_section = sec;
+            }
+          }
+          ImGui::EndCombo();
+        }
+      }
+    }
+    if (o && ImGui::InputInt("Reveal stage", &o->reveal_order, 1, 1)) {
+      if (o->reveal_order < 0) o->reveal_order = 0;
+      app.editing_inspector = true;
+    }
+    ImGui::TextDisabled("Tip: Rooms sharing a Map section reveal together.\n"
+                        "Use Link [L] -> Reveals to reveal rooms from doors/items/rooms.");
+    ImGui::Separator();
+    if (!o) return;
     if (ImGui::Checkbox("Outline only", &o->outline_only)) app.editing_inspector = true;
     const char *cm[3] = { "Auto", "Blue Completed", "Red Searching" };
     ImGui::SetNextItemWidth(-1.0f);
@@ -3568,6 +3628,62 @@ static void ui_floor_inspector(EdApp &app) {
     ImGui::Checkbox("Snap to Onion Floor", &app.onion_snap);
     ImGui::Checkbox("Draw Onion On Top", &app.onion_on_top);
   }
+  ImGui::SeparatorText("Progressive Map Sections");
+  {
+    ImGui::Checkbox("Show Sections Overlay [M]", &app.show_reveal_sections);
+    int max_stage = 0;
+    std::vector<std::string> sections;
+    for (const auto &rm : app.proj.rooms) {
+      if (rm.reveal_order > max_stage) max_stage = rm.reveal_order;
+      if (!rm.reveal_section.empty() &&
+          std::find(sections.begin(), sections.end(), rm.reveal_section) ==
+              sections.end()) {
+        sections.push_back(rm.reveal_section);
+      }
+    }
+    bool previewing = (app.reveal_preview_stage >= 0);
+    if (ImGui::Checkbox("Preview Stage Filter", &previewing)) {
+      app.reveal_preview_stage = previewing ? 0 : -1;
+      if (previewing) app.show_reveal_sections = true;
+    }
+    if (app.reveal_preview_stage >= 0) {
+      int lim = max_stage < 1 ? 1 : max_stage;
+      if (app.reveal_preview_stage > lim) app.reveal_preview_stage = lim;
+      if (ImGui::SliderInt("Stage <= ", &app.reveal_preview_stage, 0, lim)) {
+        app.show_reveal_sections = true;
+      }
+    }
+    if (!sections.empty()) {
+      ImGui::TextDisabled("Sections (%d) — click to select:", (int)sections.size());
+      for (const auto &sec : sections) {
+        int cnt = 0;
+        for (const auto &rm : app.proj.rooms) {
+          if (rm.reveal_section == sec) cnt++;
+        }
+        char blbl[128];
+        snprintf(blbl, sizeof(blbl), "%s (%d)##secsel_%s", sec.c_str(), cnt,
+                 sec.c_str());
+        if (ImGui::SmallButton(blbl)) {
+          app.selection.clear();
+          int first_fl = -1;
+          for (const auto &rm : app.proj.rooms) {
+            if (rm.reveal_section == sec) {
+              if (first_fl < 0) first_fl = rm.floor;
+              if (rm.floor == app.cur_floor) app.selection.push_back(rm.uid);
+            }
+          }
+          if (app.selection.empty() && first_fl >= 0) {
+            app.cur_floor = first_fl;
+            for (const auto &rm : app.proj.rooms) {
+              if (rm.reveal_section == sec && rm.floor == app.cur_floor) {
+                app.selection.push_back(rm.uid);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   ImGui::SeparatorText("Player Start");
   EdPlayerStart &ps = app.proj.player_start;
   if (floor_combo("Start floor", &ps.floor, app.proj)) {}
@@ -3641,6 +3757,50 @@ static void ui_right_panel(EdApp &app, float x, float y, float w, float h) {
             do_union_rooms(app, union_uids);
           }
           ImGui::PopStyleColor(3);
+          ImGui::SeparatorText("Batch Progressive Section");
+          ImGui::InputText("Section##batchsec", app.batch_reveal_section,
+                           sizeof(app.batch_reveal_section));
+          ImGui::InputInt("Stage##batchstg", &app.batch_reveal_order, 1, 1);
+          if (app.batch_reveal_order < 0) app.batch_reveal_order = 0;
+          if (ImGui::Button("Apply Section & Stage to Selected",
+                            ImVec2(-1.0f, 0.0f))) {
+            app.proj.push_undo();
+            for (uint32_t ruid : union_uids) {
+              EdRoom *rm = find_uid(app.proj.rooms, ruid);
+              if (rm) {
+                rm->reveal_section = app.batch_reveal_section;
+                rm->reveal_order = app.batch_reveal_order;
+              }
+            }
+            char msg[96];
+            snprintf(msg, sizeof(msg),
+                     "Updated progressive section on %d rooms",
+                     (int)union_uids.size());
+            ed_set_status(app, msg);
+          }
+          if (ImGui::SmallButton("Reveal All")) {
+            app.proj.push_undo();
+            for (uint32_t ruid : union_uids) {
+              EdRoom *rm = find_uid(app.proj.rooms, ruid);
+              if (rm) rm->initially_revealed = true;
+            }
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Hide All")) {
+            app.proj.push_undo();
+            for (uint32_t ruid : union_uids) {
+              EdRoom *rm = find_uid(app.proj.rooms, ruid);
+              if (rm) rm->initially_revealed = false;
+            }
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Outline All")) {
+            app.proj.push_undo();
+            for (uint32_t ruid : union_uids) {
+              EdRoom *rm = find_uid(app.proj.rooms, ruid);
+              if (rm) rm->initially_outlined = true;
+            }
+          }
           ImGui::Spacing();
         }
         uint32_t uid = app.selection.back();
@@ -4099,6 +4259,8 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
       }
       ImGui::MenuItem("Snap to Onion Floor", nullptr, &app.onion_snap);
       ImGui::MenuItem("Draw Onion On Top", nullptr, &app.onion_on_top);
+      ImGui::MenuItem("Progressive Sections Overlay", "M",
+                      &app.show_reveal_sections);
       if (ImGui::MenuItem("Toggle Room Labels", nullptr, &app.show_room_labels)) {
       }
       if (ImGui::BeginMenu("Room Color Preview")) {
@@ -4287,6 +4449,18 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
   }
   ImGui::SameLine(0.0f, 8.0f);
   ImGui::Checkbox("Links [K]", &app.show_links);
+  ImGui::SameLine(0.0f, 6.0f);
+  if (app.show_reveal_sections) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.44f, 0.30f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                          ImVec4(0.14f, 0.54f, 0.38f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                          ImVec4(0.08f, 0.36f, 0.24f, 1.0f));
+  }
+  if (ImGui::Button("Sections [M]", ImVec2(0.0f, 24.0f))) {
+    app.show_reveal_sections = !app.show_reveal_sections;
+  }
+  if (app.show_reveal_sections) ImGui::PopStyleColor(3);
   ImGui::SameLine(0.0f, 10.0f);
   ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.40f, 0.22f, 1.0f));
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
