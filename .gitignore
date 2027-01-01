@@ -1,7 +1,10 @@
 # Build outputs
 ink-ribbon
+ink-ribbon-editor
 src/*.o
 src/*.d
+editor/*.o
+editor/*.d
 
 # Runtime save data and test artifacts
 saves.dat

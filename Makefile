@@ -8,7 +8,17 @@ SRC     := src/main.c src/sokol_impl.c src/renderer.c src/world.c src/game.c src
 OBJ     := $(SRC:.c=.o)
 DEP     := $(OBJ:.o=.d)
 
-.PHONY: all clean run
+CXX     ?= g++
+ED_CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra
+ED_CPPFLAGS := -Isrc -Ieditor -isystem third_party/imgui -isystem third_party/sokol -isystem third_party/sokol/util -isystem third_party/stb
+ED_BIN  := ink-ribbon-editor
+ED_SRC  := editor/editor_main.cpp editor/editor_sokol_impl.cpp editor/editor_ui.cpp editor/editor_render.cpp editor/editor_io.cpp
+ED_OBJ  := $(ED_SRC:.cpp=.o)
+ED_IMGUI_SRC := third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+ED_IMGUI_OBJ := $(patsubst third_party/imgui/%.cpp,editor/imgui_%.o,$(ED_IMGUI_SRC))
+ED_DEP  := $(ED_OBJ:.o=.d) $(ED_IMGUI_OBJ:.o=.d)
+
+.PHONY: all clean run editor run-editor
 
 all: $(TARGET)
 
@@ -21,7 +31,21 @@ src/%.o: src/%.c
 run: $(TARGET)
 	./$(TARGET)
 
-clean:
-	rm -f $(OBJ) $(DEP) $(TARGET)
+editor: $(ED_BIN)
 
--include $(DEP)
+$(ED_BIN): $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o
+	$(CXX) $(ED_CXXFLAGS) $(ED_OBJ) $(ED_IMGUI_OBJ) src/world.o -o $@ $(LDLIBS)
+
+editor/%.o: editor/%.cpp
+	$(CXX) $(ED_CXXFLAGS) $(ED_CPPFLAGS) -MMD -MP -c $< -o $@
+
+editor/imgui_%.o: third_party/imgui/%.cpp
+	$(CXX) -std=c++17 -O2 -w $(ED_CPPFLAGS) -MMD -MP -c $< -o $@
+
+run-editor: $(ED_BIN)
+	./$(ED_BIN)
+
+clean:
+	rm -f $(OBJ) $(DEP) $(TARGET) $(ED_OBJ) $(ED_IMGUI_OBJ) $(ED_DEP) $(ED_BIN)
+
+-include $(DEP) $(ED_DEP)
