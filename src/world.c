@@ -1,6 +1,7 @@
 #include "world.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -770,32 +771,280 @@ static void setup_puzzle(PuzzleSpot *p, int id, PuzzleKind kind,
 
 #include "world_entities_data.h"
 
-const MapTri *world_map_tris(int *out_count) {
-  if (out_count) {
-    *out_count = MAP_TRI_COUNT;
-  }
-  return g_map_tris;
+/* ------------------------------------------------------------------ */
+/* Exact 4K Architectural Blueprint & Linear-Time 2D EDT              */
+/* ------------------------------------------------------------------ */
+
+#define RPD_OX    1768.0f
+#define RPD_OY     460.0f
+#define RPD_SCALE    2.75f
+#define UG_OX     1768.0f
+#define UG_OY      460.0f
+#define UG_SCALE     3.4375f
+
+typedef struct FloorBlueprint {
+  uint8_t *room_id;  /* BP_MAP_W * BP_MAP_H: 0 = void, 1..77 = rid + 1 */
+  uint8_t *flags;    /* BP_MAP_W * BP_MAP_H: wall bits + stair nibble */
+  uint8_t *coll_edt; /* BP_MAP_W * BP_MAP_H: dist in 0.25 px (0..63.75) */
+  bool loaded;
+} FloorBlueprint;
+
+static FloorBlueprint s_bp[FLOOR_COUNT];
+static bool s_bp_loaded = false;
+
+static float floor_scale(FloorId fl) {
+  return (fl >= FLOOR_UG_LOWER) ? UG_SCALE : RPD_SCALE;
 }
 
-const MapWall *world_map_walls(int *out_count) {
-  if (out_count) {
-    *out_count = MAP_WALL_COUNT;
-  }
-  return g_map_walls;
+static void world_to_bp(FloorId fl, float wx, float wy, float *bx, float *by) {
+  float sc = floor_scale(fl);
+  float ox = (fl >= FLOOR_UG_LOWER) ? UG_OX : RPD_OX;
+  float oy = (fl >= FLOOR_UG_LOWER) ? UG_OY : RPD_OY;
+  *bx = wx * sc + (ox - (float)BP_X0);
+  *by = wy * sc + (oy - (float)BP_Y0);
 }
 
-const MapWall *world_floor_walls(FloorId floor, int *out_count) {
-  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT) {
-    if (out_count) {
-      *out_count = 0;
+void world_floor_bp_origin(FloorId floor, float *out_wx0, float *out_wy0,
+                           float *out_ww, float *out_wh) {
+  float sc = floor_scale(floor);
+  float ox = (floor >= FLOOR_UG_LOWER) ? UG_OX : RPD_OX;
+  float oy = (floor >= FLOOR_UG_LOWER) ? UG_OY : RPD_OY;
+  if (out_wx0) *out_wx0 = ((float)BP_X0 - ox) / sc;
+  if (out_wy0) *out_wy0 = ((float)BP_Y0 - oy) / sc;
+  if (out_ww)  *out_ww  = (float)BP_MAP_W / sc;
+  if (out_wh)  *out_wh  = (float)BP_MAP_H / sc;
+}
+
+/* 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher) */
+static void edt_1d(const float *f, float *d, int n, int *v, float *z) {
+  int k = 0;
+  v[0] = 0;
+  z[0] = -1e20f;
+  z[1] = 1e20f;
+  for (int q = 1; q < n; q++) {
+    float s;
+    for (;;) {
+      int r = v[k];
+      s = ((f[q] + (float)(q * q)) - (f[r] + (float)(r * r))) /
+          (float)(2 * q - 2 * r);
+      if (s <= z[k]) {
+        k--;
+      } else {
+        break;
+      }
     }
-    return NULL;
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e20f;
   }
-  if (out_count) {
-    *out_count = g_floor_wall_count[floor];
+  k = 0;
+  for (int q = 0; q < n; q++) {
+    while (z[k + 1] < (float)q) {
+      k++;
+    }
+    int dx = q - v[k];
+    d[q] = (float)(dx * dx) + f[v[k]];
   }
-  return &g_map_walls[g_floor_wall_start[floor]];
 }
+
+static void compute_edt_2d_q4(const uint8_t *obs, uint8_t *out_q4,
+                              int w, int h) {
+  size_t np = (size_t)w * (size_t)h;
+  float *grid = (float *)malloc(np * sizeof(float));
+  int maxn = (w > h) ? w : h;
+  float *f = (float *)malloc((size_t)maxn * sizeof(float));
+  float *d = (float *)malloc((size_t)maxn * sizeof(float));
+  int *v = (int *)malloc((size_t)maxn * sizeof(int));
+  float *z = (float *)malloc((size_t)(maxn + 1) * sizeof(float));
+  if (!grid || !f || !d || !v || !z) {
+    free(grid); free(f); free(d); free(v); free(z);
+    return;
+  }
+  const float INF = 1e12f;
+  /* Vertical pass along columns */
+  for (int x = 0; x < w; x++) {
+    for (int y = 0; y < h; y++) {
+      f[y] = obs[(size_t)y * (size_t)w + (size_t)x] ? 0.0f : INF;
+    }
+    edt_1d(f, d, h, v, z);
+    for (int y = 0; y < h; y++) {
+      grid[(size_t)y * (size_t)w + (size_t)x] = d[y];
+    }
+  }
+  /* Horizontal pass along rows */
+  for (int y = 0; y < h; y++) {
+    float *row = &grid[(size_t)y * (size_t)w];
+    edt_1d(row, d, w, v, z);
+    uint8_t *dst = &out_q4[(size_t)y * (size_t)w];
+    for (int x = 0; x < w; x++) {
+      float dist = sqrtf(d[x]);
+      int q = (int)(dist * 4.0f + 0.5f);
+      if (q > 255) {
+        q = 255;
+      }
+      dst[x] = (uint8_t)q;
+    }
+  }
+  free(grid);
+  free(f);
+  free(d);
+  free(v);
+  free(z);
+}
+
+static uint32_t rd_u32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool load_irmap_file(void) {
+  if (s_bp_loaded) {
+    return true;
+  }
+  FILE *fp = fopen("assets/maps.irmap", "rb");
+  if (!fp) {
+    return false;
+  }
+  fseek(fp, 0, SEEK_END);
+  long fsz = ftell(fp);
+  fseek(fp, 0, SEEK_SET);
+  if (fsz < 28 + FLOOR_COUNT * 8) {
+    fclose(fp);
+    return false;
+  }
+  uint8_t *raw = (uint8_t *)malloc((size_t)fsz);
+  if (!raw) {
+    fclose(fp);
+    return false;
+  }
+  if ((long)fread(raw, 1, (size_t)fsz, fp) != fsz) {
+    free(raw);
+    fclose(fp);
+    return false;
+  }
+  fclose(fp);
+
+  if (memcmp(raw, "IRMP", 4) != 0) {
+    free(raw);
+    return false;
+  }
+  uint32_t nfl = rd_u32(raw + 8);
+  uint32_t mw = rd_u32(raw + 12);
+  uint32_t mh = rd_u32(raw + 16);
+  if (nfl != FLOOR_COUNT || mw != BP_MAP_W || mh != BP_MAP_H) {
+    free(raw);
+    return false;
+  }
+
+  size_t np = (size_t)BP_MAP_W * (size_t)BP_MAP_H;
+  for (int fi = 0; fi < FLOOR_COUNT; fi++) {
+    uint32_t off = rd_u32(raw + 28 + fi * 8);
+    uint32_t sz = rd_u32(raw + 28 + fi * 8 + 4);
+    if (off + sz > (uint32_t)fsz) {
+      free(raw);
+      return false;
+    }
+    s_bp[fi].room_id = (uint8_t *)malloc(np);
+    s_bp[fi].flags = (uint8_t *)malloc(np);
+    s_bp[fi].coll_edt = (uint8_t *)malloc(np);
+    if (!s_bp[fi].room_id || !s_bp[fi].flags || !s_bp[fi].coll_edt) {
+      free(raw);
+      return false;
+    }
+    const uint8_t *p = raw + off;
+    const uint8_t *end = p + sz;
+    size_t pos = 0;
+    while (p + 3 <= end && pos < np) {
+      uint8_t cnt = p[0];
+      uint8_t rv = p[1];
+      uint8_t fv = p[2];
+      p += 3;
+      size_t n = (pos + cnt <= np) ? cnt : (np - pos);
+      memset(s_bp[fi].room_id + pos, rv, n);
+      memset(s_bp[fi].flags + pos, fv, n);
+      pos += n;
+    }
+    s_bp[fi].loaded = true;
+  }
+  free(raw);
+  s_bp_loaded = true;
+  return true;
+}
+
+static void build_floor_coll_edt(const World *w, FloorId fl) {
+  FloorBlueprint *bp = &s_bp[fl];
+  if (!bp->loaded) {
+    return;
+  }
+  size_t np = (size_t)BP_MAP_W * (size_t)BP_MAP_H;
+  uint8_t *solid = (uint8_t *)malloc(np);
+  if (!solid) {
+    return;
+  }
+  for (size_t i = 0; i < np; i++) {
+    uint8_t rv = bp->room_id[i];
+    bool is_decor = (bp->flags[i] & BP_WALL_DECOR) != 0;
+    bool is_void = (rv == 0) ||
+                   (rv <= ROOM_COUNT && w->rooms[rv - 1].outline_only);
+    bool is_wall = (bp->flags[i] & BP_WALL_SOLID) != 0;
+    solid[i] = (!is_decor && (is_void || is_wall)) ? 1u : 0u;
+  }
+
+  /* Carve ONLY exact passable doorway openings out of static solid mask!
+   * Locked/unknown doors are blocked dynamically in world_circle_valid. */
+  float sc = floor_scale(fl);
+  for (int i = 0; i < DOOR_COUNT; i++) {
+    const Door *d = &w->doors[i];
+    if (d->floor != fl || !d->has_gap) {
+      continue;
+    }
+    float cx, cy;
+    world_to_bp(fl, d->x, d->y, &cx, &cy);
+    float hw = fmaxf(d->width * sc * 0.5f + 2.0f, 13.0f);
+    float depth = 14.0f;
+    int x0, x1, y0, y1;
+    if (d->horizontal) {
+      x0 = (int)floorf(cx - hw);
+      x1 = (int)ceilf(cx + hw);
+      y0 = (int)floorf(cy - depth);
+      y1 = (int)ceilf(cy + depth);
+    } else {
+      x0 = (int)floorf(cx - depth);
+      x1 = (int)ceilf(cx + depth);
+      y0 = (int)floorf(cy - hw);
+      y1 = (int)ceilf(cy + hw);
+    }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= BP_MAP_W) x1 = BP_MAP_W - 1;
+    if (y1 >= BP_MAP_H) y1 = BP_MAP_H - 1;
+    for (int y = y0; y <= y1; y++) {
+      uint8_t *row = &solid[(size_t)y * (size_t)BP_MAP_W];
+      for (int x = x0; x <= x1; x++) {
+        row[x] = 0u;
+      }
+    }
+  }
+
+  compute_edt_2d_q4(solid, bp->coll_edt, BP_MAP_W, BP_MAP_H);
+  free(solid);
+}
+
+bool world_floor_blueprint(FloorId floor, int *out_w, int *out_h,
+                           const uint8_t **out_room_id,
+                           const uint8_t **out_flags) {
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT || !s_bp[floor].loaded) {
+    return false;
+  }
+  if (out_w) *out_w = BP_MAP_W;
+  if (out_h) *out_h = BP_MAP_H;
+  if (out_room_id) *out_room_id = s_bp[floor].room_id;
+  if (out_flags) *out_flags = s_bp[floor].flags;
+  return true;
+}
+
+static bool s_coll_built = false;
 
 void world_init(World *w) {
   memset(w, 0, sizeof(*w));
@@ -810,8 +1059,6 @@ void world_init(World *w) {
     r->floor = s->floor;
     r->initially_revealed = s->initially_revealed;
     r->outline_only = s->outline_only;
-    r->tri_start = s->tri_start;
-    r->tri_count = s->tri_count;
     r->bx0 = s->bx0;
     r->by0 = s->by0;
     r->bx1 = s->bx1;
@@ -825,6 +1072,12 @@ void world_init(World *w) {
   for (int i = 0; i < ROOM_COUNT; i++) {
     w->rooms[i].search_mix =
         world_room_uncollected(w, i) > 0 ? 1.0f : 0.0f;
+  }
+  if (load_irmap_file() && !s_coll_built) {
+    for (int f = 0; f < FLOOR_COUNT; f++) {
+      build_floor_coll_edt(w, (FloorId)f);
+    }
+    s_coll_built = true;
   }
 }
 
@@ -847,45 +1100,28 @@ int world_room_uncollected(const World *w, int room_id) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Exact 4K triangle geometry                                          */
+/* Exact 4K room lookup & bulletproof EDT collision                    */
 /* ------------------------------------------------------------------ */
 
-static bool point_in_tri(const MapTri *t, float x, float y) {
-  float area = (t->x1 - t->x0) * (t->y2 - t->y0) -
-               (t->x2 - t->x0) * (t->y1 - t->y0);
-  if (fabsf(area) < 1e-7f) {
-    return false;
-  }
-  float d0 = (t->x1 - t->x0) * (y - t->y0) -
-             (t->y1 - t->y0) * (x - t->x0);
-  float d1 = (t->x2 - t->x1) * (y - t->y1) -
-             (t->y2 - t->y1) * (x - t->x1);
-  float d2 = (t->x0 - t->x2) * (y - t->y2) -
-             (t->y0 - t->y2) * (x - t->x2);
-  const float eps = -1e-4f;
-  if (area > 0.0f) {
-    return d0 >= eps && d1 >= eps && d2 >= eps;
-  }
-  return d0 <= -eps && d1 <= -eps && d2 <= -eps;
-}
-
-static bool tri_room_contains(const Room *r, float x, float y) {
-  if (r->outline_only || r->tri_count <= 0) {
-    return false;
-  }
-  if (x < r->bx0 - 0.2f || x > r->bx1 + 0.2f ||
-      y < r->by0 - 0.2f || y > r->by1 + 0.2f) {
-    return false;
-  }
-  for (int k = 0; k < r->tri_count; k++) {
-    if (point_in_tri(&g_map_tris[r->tri_start + k], x, y)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 #define DOOR_PASSAGE_REACH 12.0f
+
+static int exact_room_at(const World *w, FloorId floor, float x, float y) {
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT || !s_bp[floor].loaded) {
+    return -1;
+  }
+  float bx, by;
+  world_to_bp(floor, x, y, &bx, &by);
+  int ix = (int)floorf(bx + 0.5f);
+  int iy = (int)floorf(by + 0.5f);
+  if (ix < 0 || ix >= BP_MAP_W || iy < 0 || iy >= BP_MAP_H) {
+    return -1;
+  }
+  uint8_t rv = s_bp[floor].room_id[(size_t)iy * (size_t)BP_MAP_W + (size_t)ix];
+  if (rv > 0 && rv <= ROOM_COUNT && !w->rooms[rv - 1].outline_only) {
+    return (int)(rv - 1);
+  }
+  return -1;
+}
 
 static bool in_unlocked_door_passage(const World *w, FloorId floor,
                                      float x, float y) {
@@ -910,19 +1146,6 @@ static bool in_unlocked_door_passage(const World *w, FloorId floor,
     }
   }
   return false;
-}
-
-static int exact_room_at(const World *w, FloorId floor, float x, float y) {
-  for (int i = 0; i < ROOM_COUNT; i++) {
-    const Room *r = &w->rooms[i];
-    if (r->floor != floor) {
-      continue;
-    }
-    if (tri_room_contains(r, x, y)) {
-      return i;
-    }
-  }
-  return -1;
 }
 
 int world_room_at(const World *w, FloorId floor, float x, float y) {
@@ -965,191 +1188,32 @@ bool world_in_walkable(const World *w, FloorId floor, float x, float y) {
   return in_unlocked_door_passage(w, floor, x, y);
 }
 
-/* ------------------------------------------------------------------ */
-/* Collision building                                                  */
-/* ------------------------------------------------------------------ */
-
-#define GAP_POS_TOL 2.8f
-/* Some traced door recesses (e.g. Back Yard Gate) sit deeper than the
- * nominal 2.8 unit opening tolerance; 4.8 still leaves unrelated room
- * walls untouched while opening both sides of every doorway. */
-#define GAP_WALL_TOL 4.8f
-
-static void seg_push(WallSeg *arr, int *m, int cap, WallSeg s) {
-  if (*m < cap) {
-    arr[(*m)++] = s;
+static float sample_edt_px(FloorId floor, float bx, float by) {
+  const FloorBlueprint *bp = &s_bp[floor];
+  if (!bp->loaded || bx < 0.0f || by < 0.0f ||
+      bx >= (float)(BP_MAP_W - 1) || by >= (float)(BP_MAP_H - 1)) {
+    return 0.0f;
   }
+  int x0 = (int)bx;
+  int y0 = (int)by;
+  float fx = bx - (float)x0;
+  float fy = by - (float)y0;
+  const uint8_t *r0 = &bp->coll_edt[(size_t)y0 * (size_t)BP_MAP_W + (size_t)x0];
+  const uint8_t *r1 = r0 + BP_MAP_W;
+  float v00 = (float)r0[0];
+  float v10 = (float)r0[1];
+  float v01 = (float)r1[0];
+  float v11 = (float)r1[1];
+  float top = v00 + (v10 - v00) * fx;
+  float bot = v01 + (v11 - v01) * fx;
+  return (top + (bot - top) * fy) * 0.25f;
 }
 
-static void subtract_gap_from_walls(WallSeg *walls, int *n, int cap,
-                                    const Gap *g) {
-  WallSeg tmp[MAX_FLOOR_WALLS + 128];
-  int out_cap = cap;
-  if (out_cap > MAX_FLOOR_WALLS + 128) {
-    out_cap = MAX_FLOOR_WALLS + 128;
-  }
-  int m = 0;
-  for (int i = 0; i < *n; i++) {
-    WallSeg w = walls[i];
-    float adx = fabsf(w.x1 - w.x0);
-    float ady = fabsf(w.y1 - w.y0);
-    if (g->horiz) {
-      if (ady > adx + 1e-4f) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      if (fabsf(w.y0 - g->pos) > GAP_WALL_TOL ||
-          fabsf(w.y1 - g->pos) > GAP_WALL_TOL) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      float lo = ir_minf(w.x0, w.x1);
-      float hi = ir_maxf(w.x0, w.x1);
-      if (hi <= g->a0 + EPS || lo >= g->a1 - EPS) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      float xl, yl, xh, yh;
-      if (w.x0 <= w.x1) {
-        xl = w.x0; yl = w.y0; xh = w.x1; yh = w.y1;
-      } else {
-        xl = w.x1; yl = w.y1; xh = w.x0; yh = w.y0;
-      }
-      float span = xh - xl;
-      if (span < 1e-6f) {
-        continue;
-      }
-      if (xl < g->a0 - EPS) {
-        float t = (g->a0 - xl) / span;
-        float yy = yl + (yh - yl) * t;
-        seg_push(tmp, &m, out_cap,
-                 (WallSeg){ xl, yl, g->a0, yy, w.inward });
-      }
-      if (xh > g->a1 + EPS) {
-        float t = (g->a1 - xl) / span;
-        float yy = yl + (yh - yl) * t;
-        seg_push(tmp, &m, out_cap,
-                 (WallSeg){ g->a1, yy, xh, yh, w.inward });
-      }
-    } else {
-      if (adx > ady + 1e-4f) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      if (fabsf(w.x0 - g->pos) > GAP_WALL_TOL ||
-          fabsf(w.x1 - g->pos) > GAP_WALL_TOL) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      float lo = ir_minf(w.y0, w.y1);
-      float hi = ir_maxf(w.y0, w.y1);
-      if (hi <= g->a0 + EPS || lo >= g->a1 - EPS) {
-        seg_push(tmp, &m, out_cap, w);
-        continue;
-      }
-      float xl, yl, xh, yh;
-      if (w.y0 <= w.y1) {
-        xl = w.x0; yl = w.y0; xh = w.x1; yh = w.y1;
-      } else {
-        xl = w.x1; yl = w.y1; xh = w.x0; yh = w.y0;
-      }
-      float span = yh - yl;
-      if (span < 1e-6f) {
-        continue;
-      }
-      if (yl < g->a0 - EPS) {
-        float t = (g->a0 - yl) / span;
-        float xx = xl + (xh - xl) * t;
-        seg_push(tmp, &m, out_cap,
-                 (WallSeg){ xl, yl, xx, g->a0, w.inward });
-      }
-      if (yh > g->a1 + EPS) {
-        float t = (g->a1 - yl) / span;
-        float xx = xl + (xh - xl) * t;
-        seg_push(tmp, &m, out_cap,
-                 (WallSeg){ xx, g->a1, xh, yh, w.inward });
-      }
-    }
-  }
-  for (int i = 0; i < m; i++) {
-    walls[i] = tmp[i];
-  }
-  *n = m;
-}
-
-static float point_seg_dist2(float px, float py, float ax, float ay,
-                             float bx, float by) {
-  float vx = bx - ax;
-  float vy = by - ay;
-  float len2 = vx * vx + vy * vy;
-  float t = 0.0f;
-  if (len2 > 1e-8f) {
-    t = ir_clampf(((px - ax) * vx + (py - ay) * vy) / len2, 0.0f, 1.0f);
-  }
-  float cx = ax + vx * t;
-  float cy = ay + vy * t;
-  float dx = px - cx;
-  float dy = py - cy;
-  return dx * dx + dy * dy;
-}
-
-static void drop_short_walls_near_door(WallSeg *walls, int *n, int cap,
-                                       const Door *d) {
-  if (!d->has_gap || d->ngaps <= 0) {
-    return;
-  }
-  WallSeg tmp[MAX_FLOOR_WALLS + 128];
-  int out_cap = cap;
-  if (out_cap > MAX_FLOOR_WALLS + 128) {
-    out_cap = MAX_FLOOR_WALLS + 128;
-  }
-  int m = 0;
-  float tol2 = GAP_POS_TOL * GAP_POS_TOL;
-  for (int i = 0; i < *n; i++) {
-    WallSeg w = walls[i];
-    float dx = w.x1 - w.x0;
-    float dy = w.y1 - w.y0;
-    float len2 = dx * dx + dy * dy;
-    bool drop = false;
-    if (len2 <= 100.0f) {
-      float mx = (w.x0 + w.x1) * 0.5f;
-      float my = (w.y0 + w.y1) * 0.5f;
-      for (int gi = 0; gi < d->ngaps; gi++) {
-        const Gap *g = &d->gaps[gi];
-        float ax, ay, bx, by;
-        if (g->horiz) {
-          ax = g->a0; ay = g->pos; bx = g->a1; by = g->pos;
-        } else {
-          ax = g->pos; ay = g->a0; bx = g->pos; by = g->a1;
-        }
-        if (point_seg_dist2(mx, my, ax, ay, bx, by) <= tol2) {
-          drop = true;
-          break;
-        }
-      }
-    }
-    if (!drop) {
-      seg_push(tmp, &m, out_cap, w);
-    }
-  }
-  for (int i = 0; i < m; i++) {
-    walls[i] = tmp[i];
-  }
-  *n = m;
-}
-
+/* Dynamic obstacles only (closed doors + containers).
+ * All static walls & void boundaries are enforced 100% exactly by coll_edt! */
 int world_build_collision(const World *w, FloorId floor, const Door *doors,
                           WallSeg *out, int max_walls) {
   int n = 0;
-  int nw = 0;
-  const MapWall *fw = world_floor_walls(floor, &nw);
-  for (int k = 0; k < nw && n < max_walls; k++) {
-    const MapWall *mw = &fw[k];
-    if ((mw->flags & WALL_SOLID) == 0) {
-      continue;
-    }
-    out[n++] = (WallSeg){ mw->x0, mw->y0, mw->x1, mw->y1, 0 };
-  }
   for (int i = 0; i < CONTAINER_COUNT && n + 4 <= max_walls; i++) {
     const Container *c = &w->containers[i];
     if (c->floor != floor) {
@@ -1162,25 +1226,18 @@ int world_build_collision(const World *w, FloorId floor, const Door *doors,
   }
   for (int i = 0; i < DOOR_COUNT; i++) {
     const Door *d = &doors[i];
-    if (d->floor != floor || !d->has_gap) {
+    if (d->floor != floor || !d->has_gap || d->state == DOOR_UNLOCKED) {
       continue;
     }
-    if (d->state == DOOR_UNLOCKED) {
-      for (int gi = 0; gi < d->ngaps; gi++) {
-        subtract_gap_from_walls(out, &n, max_walls, &d->gaps[gi]);
+    for (int gi = 0; gi < d->ngaps; gi++) {
+      const Gap *g = &d->gaps[gi];
+      if (n >= max_walls) {
+        break;
       }
-      drop_short_walls_near_door(out, &n, max_walls, d);
-    } else {
-      for (int gi = 0; gi < d->ngaps; gi++) {
-        const Gap *g = &d->gaps[gi];
-        if (n >= max_walls) {
-          break;
-        }
-        if (g->horiz) {
-          out[n++] = (WallSeg){ g->a0, g->pos, g->a1, g->pos, 0 };
-        } else {
-          out[n++] = (WallSeg){ g->pos, g->a0, g->pos, g->a1, 0 };
-        }
+      if (g->horiz) {
+        out[n++] = (WallSeg){ g->a0, g->pos, g->a1, g->pos, 0 };
+      } else {
+        out[n++] = (WallSeg){ g->pos, g->a0, g->pos, g->a1, 0 };
       }
     }
   }
@@ -1204,7 +1261,14 @@ static bool circle_hits_wall(const WallSeg *s, float x, float y, float r2) {
 
 bool world_circle_valid(const World *w, FloorId floor, float x, float y,
                         float radius, const WallSeg *walls, int nwalls) {
-  if (!world_in_walkable(w, floor, x, y)) {
+  (void)w;
+  if ((int)floor < 0 || (int)floor >= FLOOR_COUNT || !s_bp[floor].loaded) {
+    return false;
+  }
+  float bx, by;
+  world_to_bp(floor, x, y, &bx, &by);
+  float min_px = radius * floor_scale(floor) - 0.35f;
+  if (sample_edt_px(floor, bx, by) < min_px) {
     return false;
   }
   float r2 = radius * radius;
@@ -1225,8 +1289,7 @@ bool world_move_circle(const World *w, FloorId floor, float *x, float *y,
     if (out_moved_y) *out_moved_y = 0.0f;
     return false;
   }
-  if (world_circle_valid(w, floor, ox + dx, oy + dy, radius, walls,
-                         nwalls)) {
+  if (world_circle_valid(w, floor, ox + dx, oy + dy, radius, walls, nwalls)) {
     *x = ox + dx;
     *y = oy + dy;
   } else {
@@ -1247,6 +1310,39 @@ bool world_move_circle(const World *w, FloorId floor, float *x, float *y,
         best_score = score;
       }
     }
+    /* Smooth EDT-gradient tangent sliding (glides cleanly along curves, 45-deg walls, octagons!) */
+    float bx, by;
+    world_to_bp(floor, ox + dx, oy + dy, &bx, &by);
+    float gx = sample_edt_px(floor, bx + 1.5f, by) -
+               sample_edt_px(floor, bx - 1.5f, by);
+    float gy = sample_edt_px(floor, bx, by + 1.5f) -
+               sample_edt_px(floor, bx, by - 1.5f);
+    float glen = sqrtf(gx * gx + gy * gy);
+    if (glen > 1e-4f) {
+      float nx_n = gx / glen;
+      float ny_n = gy / glen;
+      float tx = -ny_n;
+      float ty = nx_n;
+      float proj = dx * tx + dy * ty;
+      if (fabsf(proj) > 1e-5f) {
+        float cand_x = ox + tx * proj;
+        float cand_y = oy + ty * proj;
+        float sc = proj * proj;
+        if (sc > best_score + 1e-8f &&
+            world_circle_valid(w, floor, cand_x, cand_y, radius, walls, nwalls)) {
+          best_x = cand_x;
+          best_y = cand_y;
+          best_score = sc;
+        } else if (sc > best_score + 1e-8f &&
+                   world_circle_valid(w, floor, cand_x + nx_n * 0.12f,
+                                      cand_y + ny_n * 0.12f, radius, walls, nwalls)) {
+          best_x = cand_x + nx_n * 0.12f;
+          best_y = cand_y + ny_n * 0.12f;
+          best_score = sc;
+        }
+      }
+    }
+    /* Also slide cleanly along dynamic segments (closed doors & containers) */
     float pad = radius + sqrtf(dx * dx + dy * dy) + 1.0f;
     float minx = ir_minf(ox, ox + dx) - pad;
     float maxx = ir_maxf(ox, ox + dx) + pad;

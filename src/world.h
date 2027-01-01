@@ -201,27 +201,19 @@ typedef enum PuzzleKind {
   PUZ_VALVE
 } PuzzleKind;
 
+#define BP_MAP_W 1840
+#define BP_MAP_H 1320
+#define BP_X0    1740
+#define BP_Y0    440
+
+#define BP_WALL_SOLID   1u
+#define BP_WALL_DECOR   2u
+#define BP_WALL_OUTLINE 4u
+
 typedef struct WallSeg {
   float x0, y0, x1, y1;
   int8_t inward;
 } WallSeg;
-
-#define WALL_SOLID        1u
-#define WALL_VISUAL       2u
-#define WALL_OUTLINE_ONLY 4u
-#define WALL_VIGNETTE     8u
-
-typedef struct MapTri {
-  float x0, y0, x1, y1, x2, y2;
-} MapTri;
-
-typedef struct MapWall {
-  float x0, y0, x1, y1;
-  float nx, ny;
-  int16_t room_a;
-  int16_t room_b;
-  uint8_t flags;
-} MapWall;
 
 typedef struct Gap {
   bool horiz; /* true: horizontal line y=pos, x in [a0,a1] */
@@ -237,7 +229,6 @@ typedef struct Room {
   FloorId floor;
   bool initially_revealed;
   bool outline_only;
-  int tri_start, tri_count;
   float bx0, by0, bx1, by1;
   /* dynamic state */
   bool revealed;
@@ -420,11 +411,13 @@ const ItemDef *item_def(ItemId id);
 const FileDef *file_def(int id);
 int file_def_count(void);
 
-/* World setup */
+/* World setup & exact 4K blueprint access */
 void world_init(World *w);
-const MapTri *world_map_tris(int *out_count);
-const MapWall *world_map_walls(int *out_count);
-const MapWall *world_floor_walls(FloorId floor, int *out_count);
+bool world_floor_blueprint(FloorId floor, int *out_w, int *out_h,
+                           const uint8_t **out_room_id,
+                           const uint8_t **out_flags);
+void world_floor_bp_origin(FloorId floor, float *out_wx0, float *out_wy0,
+                           float *out_ww, float *out_wh);
 
 /* Collision helpers */
 int world_room_at(const World *w, FloorId floor, float x, float y);

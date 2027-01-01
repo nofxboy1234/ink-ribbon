@@ -116,4 +116,24 @@ float r_text_align(FontId f, float x, float y, IrColor c, IrAlign align,
 float r_text_shadow(FontId f, float x, float y, IrColor c, IrAlign align,
                     const char *text);
 
+/* ------------------------------------------------------------------ */
+/* GPU SDF Architectural Map Blueprint Layer                           */
+/* ------------------------------------------------------------------ */
+
+#define R_MAP_MAX_FLOORS 8
+#define R_MAP_MAX_ROOMS  80
+
+typedef struct MapRenderParams {
+  int floor;
+  float map_ox, map_oy;
+  float map_w, map_h;
+  float room_state[R_MAP_MAX_ROOMS * 4]; /* (reveal, search_mix, outlined, outline_only) */
+  bool enabled;
+} MapRenderParams;
+
+bool r_has_floor_blueprint(int floor);
+bool r_upload_floor_blueprint(int floor, int w, int h,
+                              const uint8_t *room_id, const uint8_t *flags);
+void r_set_map_params(const MapRenderParams *params);
+
 #endif

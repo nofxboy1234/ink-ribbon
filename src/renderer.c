@@ -84,6 +84,22 @@ static sg_shader s_shd_bg;
 static sg_pipeline s_pip_main;
 static sg_pipeline s_pip_bg;
 
+/* GPU SDF architectural blueprint state */
+typedef struct FloorGpuMap {
+  sg_image info_img;
+  sg_view info_view;
+  sg_image sdf_img;
+  sg_view sdf_view;
+  int w, h;
+  bool uploaded;
+} FloorGpuMap;
+
+static FloorGpuMap s_floor_maps[R_MAP_MAX_FLOORS];
+static sg_sampler s_smp_nearest;
+static sg_shader s_shd_map;
+static sg_pipeline s_pip_map;
+static MapRenderParams s_map_params;
+
 /* ------------------------------------------------------------------ */
 /* Shaders                                                             */
 /* ------------------------------------------------------------------ */
@@ -113,6 +129,97 @@ static const char *s_fs_main =
   "void main() {\n"
   "  float cov = texture(u_tex, v_uv).r;\n"
   "  frag_color = vec4(v_color.rgb, v_color.a * cov);\n"
+  "}\n";
+
+static const char *s_vs_map =
+  "#version 330 core\n"
+  "uniform vec4 u_map_xform;\n"
+  "uniform vec4 u_map_rect;\n"
+  "out vec2 v_uv;\n"
+  "void main() {\n"
+  "  vec2 uv;\n"
+  "  if (gl_VertexID == 0) uv = vec2(0.0, 0.0);\n"
+  "  else if (gl_VertexID == 1) uv = vec2(1.0, 0.0);\n"
+  "  else if (gl_VertexID == 2) uv = vec2(1.0, 1.0);\n"
+  "  else if (gl_VertexID == 3) uv = vec2(0.0, 0.0);\n"
+  "  else if (gl_VertexID == 4) uv = vec2(1.0, 1.0);\n"
+  "  else uv = vec2(0.0, 1.0);\n"
+  "  vec2 lp = u_map_rect.xy + uv * u_map_rect.zw;\n"
+  "  float x = lp.x * u_map_xform.x + u_map_xform.z;\n"
+  "  float y = lp.y * u_map_xform.y + u_map_xform.w;\n"
+  "  gl_Position = vec4(x, y, 0.0, 1.0);\n"
+  "  v_uv = uv;\n"
+  "}\n";
+
+static const char *s_fs_map =
+  "#version 330 core\n"
+  "uniform sampler2D u_info_tex;\n"
+  "uniform sampler2D u_sdf_tex;\n"
+  "uniform vec4 u_room[80];\n"
+  "in vec2 v_uv;\n"
+  "out vec4 frag_color;\n"
+  "void main() {\n"
+  "  vec4 info = texture(u_info_tex, v_uv);\n"
+  "  int ra = int(info.r * 255.0 + 0.5);\n"
+  "  int rb = int(info.g * 255.0 + 0.5);\n"
+  "  int ro = int(info.b * 255.0 + 0.5);\n"
+  "  float stair_a = info.a;\n"
+  "  vec2 sdfs = texture(u_sdf_tex, v_uv).rg * 63.75;\n"
+  "  float d_wall = sdfs.r;\n"
+  "  float d_out  = sdfs.g;\n"
+  "  vec4 sa = (ra > 0 && ra < 80) ? u_room[ra] : vec4(0.0);\n"
+  "  vec4 sb = (rb > 0 && rb < 80) ? u_room[rb] : vec4(0.0);\n"
+  "  vec4 so = (ro > 0 && ro < 80) ? u_room[ro] : vec4(0.0);\n"
+  "  vec3 col = vec3(0.0);\n"
+  "  float alpha = 0.0;\n"
+  "  if (ra > 0 && sa.w < 0.5) {\n"
+  "    float rev = smoothstep(0.0, 1.0, sa.x);\n"
+  "    if (rev > 0.001) {\n"
+  "      vec3 c_blue = vec3(20.0, 36.0, 44.0) / 255.0;\n"
+  "      vec3 c_red  = vec3(57.0, 16.0, 15.0) / 255.0;\n"
+  "      vec3 base = mix(c_blue, c_red, sa.y);\n"
+  "      float ao = mix(0.56, 1.0, smoothstep(0.5, 13.5, d_wall));\n"
+  "      col = base * ao;\n"
+  "      vec3 c_stair = vec3(92.0, 92.0, 83.0) / 255.0;\n"
+  "      col = mix(col, c_stair, stair_a);\n"
+  "      alpha = rev;\n"
+  "    } else if (sa.z > 0.5) {\n"
+  "      col = vec3(6.0, 8.0, 9.0) / 255.0;\n"
+  "      alpha = 0.94;\n"
+  "    }\n"
+  "  }\n"
+  "  vec2 duv_dx = dFdx(v_uv) * vec2(1840.0, 1320.0);\n"
+  "  vec2 duv_dy = dFdy(v_uv) * vec2(1840.0, 1320.0);\n"
+  "  float px4_per_scr = max(length(duv_dx), length(duv_dy));\n"
+  "  float half_w = max(0.92, 0.68 * px4_per_scr);\n"
+  "  float aa = max(0.52 * px4_per_scr, 0.28);\n"
+  "  if (ro > 0 && so.z > 0.5) {\n"
+  "    float oa = 1.0 - smoothstep(half_w * 0.85 - aa, half_w * 0.85 + aa, d_out);\n"
+  "    if (oa > 0.001) {\n"
+  "      vec3 c_out = vec3(46.0, 46.0, 42.0) / 255.0;\n"
+  "      col = mix(col, c_out, oa);\n"
+  "      alpha = max(alpha, oa);\n"
+  "    }\n"
+  "  }\n"
+  "  float w_rev = max(smoothstep(0.0, 1.0, sa.x), smoothstep(0.0, 1.0, sb.x));\n"
+  "  float w_out = max(sa.z, sb.z);\n"
+  "  if (w_rev > 0.001 || w_out > 0.5) {\n"
+  "    float wa = 1.0 - smoothstep(half_w - aa, half_w + aa, d_wall);\n"
+  "    if (wa > 0.001) {\n"
+  "      if (w_rev > 0.001) {\n"
+  "        vec3 c_wall = vec3(93.0, 92.0, 84.0) / 255.0;\n"
+  "        float eff = wa * w_rev;\n"
+  "        col = mix(col, c_wall, eff);\n"
+  "        alpha = max(alpha, eff);\n"
+  "      } else {\n"
+  "        vec3 c_out = vec3(46.0, 46.0, 42.0) / 255.0;\n"
+  "        col = mix(col, c_out, wa);\n"
+  "        alpha = max(alpha, wa);\n"
+  "      }\n"
+  "    }\n"
+  "  }\n"
+  "  if (alpha <= 0.001) discard;\n"
+  "  frag_color = vec4(col, alpha);\n"
   "}\n";
 
 static const char *s_vs_bg =
@@ -972,6 +1079,15 @@ bool r_init(const char *font_reg_path, const char *font_bold_path) {
     .label = "ir-font-smp",
   });
 
+  s_smp_nearest = sg_make_sampler(&(sg_sampler_desc){
+    .min_filter = SG_FILTER_NEAREST,
+    .mag_filter = SG_FILTER_NEAREST,
+    .mipmap_filter = SG_FILTER_NEAREST,
+    .wrap_u = SG_WRAP_CLAMP_TO_EDGE,
+    .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
+    .label = "ir-map-nearest",
+  });
+
   sg_shader_desc shd = {0};
   shd.vertex_func.source = s_vs_main;
   shd.fragment_func.source = s_fs_main;
@@ -1045,18 +1161,310 @@ bool r_init(const char *font_reg_path, const char *font_bold_path) {
   bpd.label = "ir-bg-pipeline";
   s_pip_bg = sg_make_pipeline(&bpd);
 
+  sg_shader_desc md = {0};
+  md.vertex_func.source = s_vs_map;
+  md.fragment_func.source = s_fs_map;
+  md.uniform_blocks[0].stage = SG_SHADERSTAGE_VERTEX;
+  md.uniform_blocks[0].size = 32;
+  md.uniform_blocks[0].layout = SG_UNIFORMLAYOUT_NATIVE;
+  md.uniform_blocks[0].glsl_uniforms[0].type = SG_UNIFORMTYPE_FLOAT4;
+  md.uniform_blocks[0].glsl_uniforms[0].array_count = 1;
+  md.uniform_blocks[0].glsl_uniforms[0].glsl_name = "u_map_xform";
+  md.uniform_blocks[0].glsl_uniforms[1].type = SG_UNIFORMTYPE_FLOAT4;
+  md.uniform_blocks[0].glsl_uniforms[1].array_count = 1;
+  md.uniform_blocks[0].glsl_uniforms[1].glsl_name = "u_map_rect";
+  md.uniform_blocks[1].stage = SG_SHADERSTAGE_FRAGMENT;
+  md.uniform_blocks[1].size = R_MAP_MAX_ROOMS * 16;
+  md.uniform_blocks[1].layout = SG_UNIFORMLAYOUT_NATIVE;
+  md.uniform_blocks[1].glsl_uniforms[0].type = SG_UNIFORMTYPE_FLOAT4;
+  md.uniform_blocks[1].glsl_uniforms[0].array_count = R_MAP_MAX_ROOMS;
+  md.uniform_blocks[1].glsl_uniforms[0].glsl_name = "u_room";
+  md.views[0].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+  md.views[0].texture.image_type = SG_IMAGETYPE_2D;
+  md.views[0].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+  md.views[0].texture.multisampled = false;
+  md.views[1].texture.stage = SG_SHADERSTAGE_FRAGMENT;
+  md.views[1].texture.image_type = SG_IMAGETYPE_2D;
+  md.views[1].texture.sample_type = SG_IMAGESAMPLETYPE_FLOAT;
+  md.views[1].texture.multisampled = false;
+  md.samplers[0].stage = SG_SHADERSTAGE_FRAGMENT;
+  md.samplers[0].sampler_type = SG_SAMPLERTYPE_NONFILTERING;
+  md.samplers[1].stage = SG_SHADERSTAGE_FRAGMENT;
+  md.samplers[1].sampler_type = SG_SAMPLERTYPE_FILTERING;
+  md.texture_sampler_pairs[0].stage = SG_SHADERSTAGE_FRAGMENT;
+  md.texture_sampler_pairs[0].view_slot = 0;
+  md.texture_sampler_pairs[0].sampler_slot = 0;
+  md.texture_sampler_pairs[0].glsl_name = "u_info_tex";
+  md.texture_sampler_pairs[1].stage = SG_SHADERSTAGE_FRAGMENT;
+  md.texture_sampler_pairs[1].view_slot = 1;
+  md.texture_sampler_pairs[1].sampler_slot = 1;
+  md.texture_sampler_pairs[1].glsl_name = "u_sdf_tex";
+  md.label = "ir-map-shader";
+  s_shd_map = sg_make_shader(&md);
+
+  sg_pipeline_desc mpd = {0};
+  mpd.shader = s_shd_map;
+  mpd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
+  mpd.index_type = SG_INDEXTYPE_NONE;
+  mpd.cull_mode = SG_CULLMODE_NONE;
+  mpd.colors[0].blend.enabled = true;
+  mpd.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+  mpd.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+  mpd.colors[0].blend.op_rgb = SG_BLENDOP_ADD;
+  mpd.colors[0].blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+  mpd.colors[0].blend.dst_factor_alpha = SG_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+  mpd.colors[0].blend.op_alpha = SG_BLENDOP_ADD;
+  mpd.label = "ir-map-pipeline";
+  s_pip_map = sg_make_pipeline(&mpd);
+
   if (sg_query_pipeline_state(s_pip_main) != SG_RESOURCESTATE_VALID ||
-      sg_query_pipeline_state(s_pip_bg) != SG_RESOURCESTATE_VALID) {
+      sg_query_pipeline_state(s_pip_bg) != SG_RESOURCESTATE_VALID ||
+      sg_query_pipeline_state(s_pip_map) != SG_RESOURCESTATE_VALID) {
     return false;
   }
   s_ready = true;
   return true;
 }
 
+static void r_edt_1d(const float *f, float *d, int n, int *v, float *z) {
+  int k = 0;
+  v[0] = 0;
+  z[0] = -1e20f;
+  z[1] = 1e20f;
+  for (int q = 1; q < n; q++) {
+    float s;
+    for (;;) {
+      int r = v[k];
+      s = ((f[q] + (float)(q * q)) - (f[r] + (float)(r * r))) /
+          (float)(2 * q - 2 * r);
+      if (s <= z[k]) {
+        k--;
+      } else {
+        break;
+      }
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e20f;
+  }
+  k = 0;
+  for (int q = 0; q < n; q++) {
+    while (z[k + 1] < (float)q) {
+      k++;
+    }
+    int dx = q - v[k];
+    d[q] = (float)(dx * dx) + f[v[k]];
+  }
+}
+
+static void r_compute_edt_q4(const uint8_t *obs, uint8_t *out_q4,
+                             int w, int h) {
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  size_t np = (size_t)w * (size_t)h;
+  float *grid = (float *)malloc(np * sizeof(float));
+  int maxn = (w > h) ? w : h;
+  float *f = (float *)calloc((size_t)maxn, sizeof(float));
+  float *d = (float *)malloc((size_t)maxn * sizeof(float));
+  int *v = (int *)malloc((size_t)maxn * sizeof(int));
+  float *z = (float *)malloc((size_t)(maxn + 1) * sizeof(float));
+  if (!grid || !f || !d || !v || !z) {
+    free(grid); free(f); free(d); free(v); free(z);
+    return;
+  }
+  const float INF = 1e12f;
+  for (int x = 0; x < w; x++) {
+    for (int y = 0; y < h; y++) {
+      f[y] = obs[(size_t)y * (size_t)w + (size_t)x] ? 0.0f : INF;
+    }
+    r_edt_1d(f, d, h, v, z);
+    for (int y = 0; y < h; y++) {
+      grid[(size_t)y * (size_t)w + (size_t)x] = d[y];
+    }
+  }
+  for (int y = 0; y < h; y++) {
+    float *row = &grid[(size_t)y * (size_t)w];
+    r_edt_1d(row, d, w, v, z);
+    uint8_t *dst = &out_q4[(size_t)y * (size_t)w];
+    for (int x = 0; x < w; x++) {
+      float dist = sqrtf(d[x]);
+      int q = (int)(dist * 4.0f + 0.5f);
+      if (q > 255) {
+        q = 255;
+      }
+      dst[x] = (uint8_t)q;
+    }
+  }
+  free(grid);
+  free(f);
+  free(d);
+  free(v);
+  free(z);
+}
+
+bool r_has_floor_blueprint(int floor) {
+  if (floor < 0 || floor >= R_MAP_MAX_FLOORS) {
+    return false;
+  }
+  return s_floor_maps[floor].uploaded;
+}
+
+bool r_upload_floor_blueprint(int floor, int w, int h,
+                              const uint8_t *room_id, const uint8_t *flags) {
+  if (!s_ready || floor < 0 || floor >= R_MAP_MAX_FLOORS ||
+      !room_id || !flags || w <= 0 || h <= 0) {
+    return false;
+  }
+  FloorGpuMap *fm = &s_floor_maps[floor];
+  if (fm->uploaded) {
+    return true;
+  }
+  size_t np = (size_t)w * (size_t)h;
+  uint8_t *wall_mask = (uint8_t *)malloc(np);
+  uint8_t *out_mask = (uint8_t *)malloc(np);
+  uint8_t *wall_sdf = (uint8_t *)malloc(np);
+  uint8_t *out_sdf = (uint8_t *)malloc(np);
+  uint8_t *info_rgba = (uint8_t *)malloc(np * 4u);
+  uint8_t *sdf_rg = (uint8_t *)malloc(np * 2u);
+  if (!wall_mask || !out_mask || !wall_sdf || !out_sdf ||
+      !info_rgba || !sdf_rg) {
+    free(wall_mask); free(out_mask); free(wall_sdf);
+    free(out_sdf); free(info_rgba); free(sdf_rg);
+    return false;
+  }
+  bool has_out = false;
+  for (size_t i = 0; i < np; i++) {
+    wall_mask[i] = ((flags[i] & 3u) != 0) ? 1u : 0u;
+    out_mask[i] = ((flags[i] & 4u) != 0) ? 1u : 0u;
+    if (out_mask[i]) {
+      has_out = true;
+    }
+  }
+  r_compute_edt_q4(wall_mask, wall_sdf, w, h);
+  if (has_out) {
+    r_compute_edt_q4(out_mask, out_sdf, w, h);
+  } else {
+    memset(out_sdf, 255, np);
+  }
+
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      size_t idx = (size_t)y * (size_t)w + (size_t)x;
+      uint8_t ra = room_id[idx];
+      uint8_t rb = ra;
+      uint8_t ro = 0;
+      if (wall_sdf[idx] <= 18u) {
+        int best_d2 = 999;
+        uint8_t best_r = 0;
+        for (int dy = -5; dy <= 5; dy++) {
+          int ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          const uint8_t *rrow = &room_id[(size_t)ny * (size_t)w];
+          for (int dx = -5; dx <= 5; dx++) {
+            int nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            uint8_t nr = rrow[nx];
+            if (nr == 0 || nr == ra) continue;
+            /* Skip outline-only rooms (R28->29 Boiler, R39->40 Generator) for active wall reveal */
+            if (nr == 29u || nr == 40u) continue;
+            int d2 = dx * dx + dy * dy;
+            if (d2 < best_d2) {
+              best_d2 = d2;
+              best_r = nr;
+            }
+          }
+        }
+        if (best_r > 0) {
+          rb = best_r;
+        }
+      }
+      if (out_sdf[idx] <= 18u) {
+        for (int dy = -4; dy <= 4 && ro == 0; dy++) {
+          int ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          const uint8_t *rrow = &room_id[(size_t)ny * (size_t)w];
+          for (int dx = -4; dx <= 4; dx++) {
+            int nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            uint8_t nr = rrow[nx];
+            if (nr == 29u || nr == 40u) {
+              ro = nr;
+              break;
+            }
+          }
+        }
+      }
+      uint8_t st_a = (uint8_t)(((flags[idx] >> 4) & 0x0Fu) * 17u);
+      info_rgba[idx * 4u + 0] = ra;
+      info_rgba[idx * 4u + 1] = rb;
+      info_rgba[idx * 4u + 2] = ro;
+      info_rgba[idx * 4u + 3] = st_a;
+      sdf_rg[idx * 2u + 0] = wall_sdf[idx];
+      sdf_rg[idx * 2u + 1] = out_sdf[idx];
+    }
+  }
+
+  fm->info_img = sg_make_image(&(sg_image_desc){
+    .width = w,
+    .height = h,
+    .pixel_format = SG_PIXELFORMAT_RGBA8,
+    .data = { .ptr = info_rgba, .size = np * 4u },
+    .label = "ir-map-info",
+  });
+  fm->info_view = sg_make_view(&(sg_view_desc){
+    .texture = { .image = fm->info_img },
+    .label = "ir-map-info-view",
+  });
+  fm->sdf_img = sg_make_image(&(sg_image_desc){
+    .width = w,
+    .height = h,
+    .pixel_format = SG_PIXELFORMAT_RG8,
+    .data = { .ptr = sdf_rg, .size = np * 2u },
+    .label = "ir-map-sdf",
+  });
+  fm->sdf_view = sg_make_view(&(sg_view_desc){
+    .texture = { .image = fm->sdf_img },
+    .label = "ir-map-sdf-view",
+  });
+  fm->w = w;
+  fm->h = h;
+  fm->uploaded = true;
+
+  free(wall_mask);
+  free(out_mask);
+  free(wall_sdf);
+  free(out_sdf);
+  free(info_rgba);
+  free(sdf_rg);
+  return true;
+}
+
+void r_set_map_params(const MapRenderParams *params) {
+  if (params) {
+    s_map_params = *params;
+  } else {
+    s_map_params.enabled = false;
+  }
+}
+
 void r_shutdown(void) {
   if (!s_ready) {
     return;
   }
+  for (int i = 0; i < R_MAP_MAX_FLOORS; i++) {
+    if (s_floor_maps[i].uploaded) {
+      sg_destroy_view(s_floor_maps[i].info_view);
+      sg_destroy_image(s_floor_maps[i].info_img);
+      sg_destroy_view(s_floor_maps[i].sdf_view);
+      sg_destroy_image(s_floor_maps[i].sdf_img);
+      s_floor_maps[i].uploaded = false;
+    }
+  }
+  sg_destroy_pipeline(s_pip_map);
+  sg_destroy_shader(s_shd_map);
+  sg_destroy_sampler(s_smp_nearest);
   sg_destroy_pipeline(s_pip_main);
   sg_destroy_pipeline(s_pip_bg);
   sg_destroy_shader(s_shd_main);
@@ -1083,6 +1491,7 @@ void r_begin_frame(int fb_w, int fb_h, float time, float logical_h) {
   s_time = time;
   s_global_alpha = 1.0f;
   s_nv = 0;
+  s_map_params.enabled = false;
 }
 
 void r_set_global_alpha(float alpha) {
@@ -1117,6 +1526,30 @@ void r_end_frame(void) {
   };
   sg_apply_uniforms(0, &(sg_range){ .ptr = bg_data, .size = sizeof(bg_data) });
   sg_draw(0, 3, 1);
+
+  if (s_map_params.enabled && s_map_params.floor >= 0 &&
+      s_map_params.floor < R_MAP_MAX_FLOORS &&
+      s_floor_maps[s_map_params.floor].uploaded) {
+    const FloorGpuMap *fm = &s_floor_maps[s_map_params.floor];
+    sg_apply_pipeline(s_pip_map);
+    sg_apply_bindings(&(sg_bindings){
+      .views[0] = fm->info_view,
+      .views[1] = fm->sdf_view,
+      .samplers[0] = s_smp_nearest,
+      .samplers[1] = s_smp,
+    });
+    float map_vs_u[8] = {
+      2.0f / s_logical_w, -2.0f / s_logical_h, -1.0f, 1.0f,
+      s_map_params.map_ox, s_map_params.map_oy,
+      s_map_params.map_w, s_map_params.map_h
+    };
+    sg_apply_uniforms(0, &(sg_range){ .ptr = map_vs_u, .size = sizeof(map_vs_u) });
+    sg_apply_uniforms(1, &(sg_range){
+      .ptr = s_map_params.room_state,
+      .size = sizeof(s_map_params.room_state),
+    });
+    sg_draw(0, 6, 1);
+  }
 
   if (s_nv > 0) {
     sg_apply_pipeline(s_pip_main);
