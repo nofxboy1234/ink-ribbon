@@ -1912,6 +1912,241 @@ static void draw_room_label_map(const MapDraw &m, const EdRoom &r) {
   }
 }
 
+static void draw_onion_floor(const MapDraw &m, const EdApp &app) {
+  if (app.preview_mode || !app.onion_enabled) return;
+  int of = app.onion_floor;
+  if (of < 0 || of >= (int)app.proj.floors.size() || of == app.cur_floor) {
+    return;
+  }
+  ImDrawList *dl = m.dl;
+  float a = clampf_local(app.onion_opacity, 0.05f, 1.0f);
+  const ImU32 room_fill = col_hex(0x38b8e0, 0.08f * a);
+  const ImU32 room_edge = col_hex(0x48d8ff, 0.80f * a);
+  const ImU32 wall_edge = col_hex(0x48d8ff, 0.85f * a);
+  const ImU32 stair_edge = col_hex(0xffb84d, 0.90f * a);
+  const ImU32 portal_edge = col_hex(0xffb84d, 0.92f * a);
+  const ImU32 door_edge = col_hex(0xc890ff, 0.85f * a);
+  const ImU32 soft_edge = col_hex(0xbfe9ff, 0.55f * a);
+
+  /* Rooms: subtle tinted fill + crisp perimeter and hole outlines. */
+  for (const auto &r : app.proj.rooms) {
+    if (r.floor != of) continue;
+    if (r.poly.size() >= 3 && !r.outline_only) {
+      std::vector<Vec2> tris;
+      triangulate_room(r, tris);
+      for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+        dl->AddTriangleFilled(ms(m, tris[i].x, tris[i].y),
+                              ms(m, tris[i + 1].x, tris[i + 1].y),
+                              ms(m, tris[i + 2].x, tris[i + 2].y),
+                              room_fill);
+      }
+    }
+    std::vector<Vec2> flat;
+    ed_room_flatten_poly(r, flat);
+    draw_room_polyline(m, flat, room_edge, 1.5f);
+    for (const auto &h : r.holes) {
+      draw_room_polyline(m, h, room_edge, 1.5f);
+    }
+  }
+
+  /* Standalone walls. */
+  for (const auto &w : app.proj.walls) {
+    if (w.floor != of) continue;
+    if (w.kind == EWALL_ARC) {
+      ImVec2 p0 = ms(m, w.x0, w.y0);
+      ImVec2 pc = ms(m, w.cx, w.cy);
+      ImVec2 p1 = ms(m, w.x1, w.y1);
+      dl->AddBezierQuadratic(p0, pc, p1, wall_edge, 1.5f, 28);
+    } else {
+      dl->AddLine(ms(m, w.x0, w.y0), ms(m, w.x1, w.y1), wall_edge, 1.5f);
+    }
+  }
+
+  /* Stairs & landings: amber rails, treads and landing tint. */
+  for (const auto &s : app.proj.stairs) {
+    if (s.floor != of) continue;
+    ImVec2 p0 = ms(m, s.x0, s.y0);
+    ImVec2 p1 = ms(m, s.x1, s.y1);
+    float x0 = std::min(p0.x, p1.x), x1 = std::max(p0.x, p1.x);
+    float y0 = std::min(p0.y, p1.y), y1 = std::max(p0.y, p1.y);
+    if (s.is_landing) {
+      dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                        col_hex(0xffb84d, 0.16f * a));
+    } else {
+      float tth = clampf_local(1.3f * m.zoom, 1.0f, 2.6f);
+      auto draw_tread = [&](float along) {
+        if (s.vertical_run) {
+          float y = y0 + along * (y1 - y0);
+          draw_line_s(dl, x0, y, x1, y, tth, stair_edge);
+        } else {
+          float x = x0 + along * (x1 - x0);
+          draw_line_s(dl, x, y0, x, y1, tth, stair_edge);
+        }
+      };
+      if (s.step_size > 0.5f) {
+        float span = s.vertical_run ? std::fabs(s.y1 - s.y0)
+                                    : std::fabs(s.x1 - s.x0);
+        int drawn = 0;
+        if (span > 0.5f) {
+          for (int i = 0; i < 256; i++) {
+            float pos = ((float)i + 0.5f) * s.step_size;
+            if (pos >= span + s.step_size * 0.25f) break;
+            draw_tread(pos / span);
+            drawn++;
+          }
+        }
+        if (drawn == 0) draw_tread(0.5f);
+      } else {
+        int steps = s.step_count > 0 ? s.step_count : 12;
+        for (int i = 0; i < steps; i++) {
+          draw_tread(((float)i + 0.5f) / (float)steps);
+        }
+      }
+    }
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), stair_edge, 0.0f, 0, 1.5f);
+    float rth = clampf_local(2.2f * m.zoom, 1.25f, 3.0f);
+    if (s.rail_l) draw_line_s(dl, x0, y0, x0, y1, rth, stair_edge);
+    if (s.rail_r) draw_line_s(dl, x1, y0, x1, y1, rth, stair_edge);
+    if (s.rail_t) draw_line_s(dl, x0, y0, x1, y0, rth, stair_edge);
+    if (s.rail_b) draw_line_s(dl, x0, y1, x1, y1, rth, stair_edge);
+  }
+
+  /* Portals: ladders, elevator shafts, secret passages. */
+  for (const auto &p : app.proj.portals) {
+    if (p.floor != of) continue;
+    ImVec2 c = ms(m, p.x, p.y);
+    float cx = c.x, cy = c.y;
+    if (p.kind == 1) {
+      float ww = std::max(8.0f, p.w * m.zoom);
+      float hh = std::max(8.0f, p.h * m.zoom);
+      float x0 = cx - ww * 0.5f, y0 = cy - hh * 0.5f;
+      float x1 = cx + ww * 0.5f, y1 = cy + hh * 0.5f;
+      dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                        col_hex(0xffb84d, 0.10f * a));
+      dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), portal_edge, 0.0f, 0,
+                  1.8f);
+      dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), portal_edge, 1.3f);
+      dl->AddLine(ImVec2(x1, y0), ImVec2(x0, y1), portal_edge, 1.3f);
+      float ch = clampf_local(4.5f * m.zoom, 3.5f, 8.0f);
+      draw_line_s(dl, cx - ch, cy, cx + ch, cy, 1.4f, portal_edge);
+      draw_line_s(dl, cx, cy - ch, cx, cy + ch, 1.4f, portal_edge);
+      draw_circle_s(dl, cx, cy, clampf_local(2.2f * m.zoom, 2.0f, 4.0f),
+                    portal_edge);
+    } else if (p.kind == 0) {
+      float s = clampf_local(18.0f * m.zoom, 8.0f, 34.0f);
+      float half_w = s * 0.42f;
+      float top = cy - s * 0.72f, bot = cy + s * 0.72f;
+      float th = clampf_local(1.7f * m.zoom, 1.2f, 2.8f);
+      for (int side = -1; side <= 1; side += 2) {
+        float rx = cx + (float)side * half_w;
+        draw_line_s(dl, rx, top, rx, bot, th, portal_edge);
+      }
+      for (int k = 0; k < 4; k++) {
+        float t = (float)(k + 1) / 5.0f;
+        float ry = top + (bot - top) * t;
+        draw_line_s(dl, cx - half_w, ry, cx + half_w, ry, th, portal_edge);
+      }
+      draw_circle_s(dl, cx, cy, clampf_local(2.2f * m.zoom, 2.0f, 4.0f),
+                    portal_edge);
+    } else {
+      float r = clampf_local(14.0f * m.zoom, 7.0f, 26.0f);
+      dl->AddCircle(ImVec2(cx, cy), r, portal_edge, 24, 1.8f);
+      draw_circle_s(dl, cx, cy, clampf_local(2.2f * m.zoom, 2.0f, 4.0f),
+                    portal_edge);
+    }
+  }
+
+  /* Doors & windows: soft violet bars. */
+  for (const auto &d : app.proj.doors) {
+    if (d.floor != of || d.width <= 0.1f) continue;
+    float len = std::max(4.0f, d.width * m.zoom);
+    float th = clampf_local(
+        (d.thickness > 0.5f ? d.thickness : 8.0f) * m.zoom, 2.0f, 64.0f);
+    float ww = d.horizontal ? len : th;
+    float hh = d.horizontal ? th : len;
+    ImVec2 c = ms(m, d.x, d.y);
+    float x = c.x - ww * 0.5f, y = c.y - hh * 0.5f;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + ww, y + hh),
+                      col_hex(0xc890ff, 0.22f * a));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + ww, y + hh), door_edge, 0.0f, 0,
+                1.5f);
+  }
+  for (const auto &w : app.proj.windows) {
+    if (w.floor != of) continue;
+    float len = clampf_local(24.0f * m.zoom, 7.0f, 70.0f);
+    float th = clampf_local(7.0f * m.zoom, 3.0f, 16.0f);
+    float ww = w.horizontal ? len : th;
+    float hh = w.horizontal ? th : len;
+    ImVec2 c = ms(m, w.x, w.y);
+    float x = c.x - ww * 0.5f, y = c.y - hh * 0.5f;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + ww, y + hh),
+                      col_hex(0xc890ff, 0.22f * a));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + ww, y + hh), door_edge, 0.0f, 0,
+                1.4f);
+  }
+
+  /* Containers, facilities, items, puzzles and files: subtle markers. */
+  for (const auto &c : app.proj.containers) {
+    if (c.floor != of) continue;
+    ImVec2 p = ms(m, c.x, c.y);
+    float ww = std::max(4.0f, c.w * m.zoom);
+    float hh = std::max(4.0f, c.h * m.zoom);
+    dl->AddRect(ImVec2(p.x - ww * 0.5f, p.y - hh * 0.5f),
+                ImVec2(p.x + ww * 0.5f, p.y + hh * 0.5f), soft_edge, 0.0f, 0,
+                1.2f);
+  }
+  for (const auto &f : app.proj.facilities) {
+    if (f.floor != of) continue;
+    ImVec2 c = ms(m, f.x, f.y);
+    float r = clampf_local(15.0f * m.zoom, 7.0f, 22.0f);
+    dl->AddCircle(c, r, soft_edge, 20, 1.2f);
+    draw_circle_s(dl, c.x, c.y, 1.8f, soft_edge);
+  }
+  for (const auto &it : app.proj.items) {
+    if (it.floor != of) continue;
+    ImVec2 c = ms(m, it.x, it.y);
+    float r = clampf_local(9.0f * m.zoom, 4.0f, 15.0f);
+    ImVec2 pts[4] = { ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
+                      ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y) };
+    dl->AddPolyline(pts, 4, soft_edge, ImDrawFlags_Closed, 1.2f);
+  }
+  for (const auto &p : app.proj.puzzles) {
+    if (p.floor != of) continue;
+    ImVec2 c = ms(m, p.x, p.y);
+    float r = clampf_local(11.0f * m.zoom, 5.0f, 18.0f);
+    ImVec2 pts[4] = { ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
+                      ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y) };
+    dl->AddPolyline(pts, 4, soft_edge, ImDrawFlags_Closed, 1.2f);
+    draw_circle_s(dl, c.x, c.y, 1.6f, soft_edge);
+  }
+  for (const auto &f : app.proj.files) {
+    if (f.floor != of) continue;
+    ImVec2 c = ms(m, f.x, f.y);
+    float s = clampf_local(14.0f * m.zoom, 7.0f, 24.0f);
+    float w = s * 0.72f, h = s * 0.94f;
+    dl->AddRect(ImVec2(c.x - w * 0.5f, c.y - h * 0.5f),
+                ImVec2(c.x + w * 0.5f, c.y + h * 0.5f), soft_edge, 0.0f, 0,
+                1.2f);
+  }
+
+  /* Compact floor badge in the canvas top-left corner. */
+  const EdFloor *onion_fl = ed_floor_by_index(app.proj, of);
+  std::string flname = onion_fl ? onion_fl->name : std::to_string(of);
+  if (flname == "UG Lower") flname = "UG Low";
+  else if (flname == "UG Middle") flname = "UG Mid";
+  else if (flname == "UG Upper") flname = "UG Up";
+  std::string badge = std::string("Onion: ") + flname +
+                      (app.onion_snap ? " (Snap ON)" : " (Snap OFF)");
+  float fs = 13.0f;
+  ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f,
+                                               badge.c_str());
+  float bw = ts.x + 12.0f;
+  float bh = ts.y + 6.0f;
+  draw_pill(dl, ImVec2(m.canvas_l + 12.0f + bw * 0.5f,
+                       m.canvas_t + 12.0f + bh * 0.5f),
+            badge, col_rgba(8, 22, 28, 224), col_hex(0x48d8ff, 0.92f));
+}
+
 static void draw_handle_square(ImDrawList *dl, ImVec2 p, ImU32 col) {
   const float r = 4.0f;
   dl->AddRectFilled(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y + r),
@@ -2449,6 +2684,8 @@ void ed_render_build_drawlist(EdApp &app) {
   dl->PushClipRect(ImVec2(m.canvas_l, m.canvas_t),
                    ImVec2(m.canvas_r, m.canvas_b), false);
 
+  if (!app.onion_on_top) draw_onion_floor(m, app);
+
   /* Room auto-walls + explicit walls */
   ImU32 wall_col = col_hex(0x5d5c54);
   float wall_th = std::max(1.25f, 2.0f * app.zoom);
@@ -2541,6 +2778,8 @@ void ed_render_build_drawlist(EdApp &app) {
       if (r.floor == app.cur_floor) draw_room_label_map(m, r);
     }
   }
+
+  if (app.onion_on_top) draw_onion_floor(m, app);
 
   /* Player start (editor gizmo; hidden in clean preview) */
   if (!app.preview_mode && app.proj.player_start.floor == app.cur_floor) {

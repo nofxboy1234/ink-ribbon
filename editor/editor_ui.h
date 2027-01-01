@@ -66,6 +66,13 @@ struct EdApp {
   bool snap_guides = true;
   float grid_size = 8.0f;
 
+  /* Floor onion skin */
+  bool onion_enabled = false;
+  int onion_floor = 0;
+  float onion_opacity = 0.42f;
+  bool onion_snap = true;
+  bool onion_on_top = true;
+
   /* Contextual tool options */
   int wall_kind = EWALL_SOLID;
   bool wall_cast_shadow = true;

@@ -76,6 +76,51 @@ static const char *floor_label(int idx) {
   }
 }
 
+static const std::string floor_short_name(const EdProject &proj, int idx) {
+  if (idx < 0 || idx >= (int)proj.floors.size()) return "?";
+  const EdFloor &fl = proj.floors[(size_t)idx];
+  if (fl.name == "UG Lower") return "UG Low";
+  if (fl.name == "UG Middle") return "UG Mid";
+  if (fl.name == "UG Upper") return "UG Up";
+  const char *lab = floor_label(idx);
+  if (strcmp(lab, "Floor") != 0) return lab;
+  return fl.name.empty() ? std::string("Floor") : fl.name;
+}
+
+static inline bool onion_snap_active(const EdApp &app) {
+  return app.onion_enabled && app.onion_snap &&
+         app.onion_floor >= 0 &&
+         app.onion_floor < (int)app.proj.floors.size() &&
+         app.onion_floor != app.cur_floor;
+}
+
+static void ed_onion_pick_other_floor(EdApp &app) {
+  if (app.cur_floor > 0) {
+    app.onion_floor = app.cur_floor - 1;
+  } else if (app.cur_floor + 1 < (int)app.proj.floors.size()) {
+    app.onion_floor = app.cur_floor + 1;
+  }
+}
+
+static void ed_onion_set_enabled(EdApp &app, bool on) {
+  app.onion_enabled = on;
+  if (on && (app.onion_floor == app.cur_floor ||
+             app.onion_floor < 0 ||
+             app.onion_floor >= (int)app.proj.floors.size())) {
+    ed_onion_pick_other_floor(app);
+  }
+}
+
+static void ed_switch_cur_floor(EdApp &app, int new_floor) {
+  if (new_floor < 0 || new_floor >= (int)app.proj.floors.size()) return;
+  if (app.cur_floor == new_floor) return;
+  int prev_floor = app.cur_floor;
+  app.cur_floor = new_floor;
+  if (app.onion_enabled && app.onion_floor == app.cur_floor) {
+    app.onion_floor = prev_floor;
+  }
+}
+
 static const char *tool_name(EdTool t) {
   switch (t) {
     case TOOL_SELECT: return "Select";
@@ -387,6 +432,73 @@ static bool nearest_vertex_snap(const EdApp &app, Vec2 p, uint32_t exclude,
     test(app.proj.player_start.x, app.proj.player_start.y,
          ED_UID_PLAYER_START);
   }
+  if (onion_snap_active(app)) {
+    int of = app.onion_floor;
+    auto test_onion = [&](float x, float y) { test(x, y, 0); };
+    for (const auto &r : app.proj.rooms) {
+      if (r.floor != of) continue;
+      for (const auto &v : r.poly) test_onion(v.x, v.y);
+      for (const auto &h : r.holes) {
+        for (const auto &v : h) test_onion(v.x, v.y);
+      }
+    }
+    for (const auto &w : app.proj.walls) {
+      if (w.floor != of) continue;
+      test_onion(w.x0, w.y0);
+      test_onion(w.x1, w.y1);
+      if (w.kind == EWALL_ARC) test_onion(w.cx, w.cy);
+    }
+    for (const auto &s : app.proj.stairs) {
+      if (s.floor != of) continue;
+      test_onion(s.x0, s.y0);
+      test_onion(s.x1, s.y0);
+      test_onion(s.x1, s.y1);
+      test_onion(s.x0, s.y1);
+      test_onion((s.x0 + s.x1) * 0.5f, (s.y0 + s.y1) * 0.5f);
+    }
+    for (const auto &pt : app.proj.portals) {
+      if (pt.floor != of) continue;
+      test_onion(pt.x, pt.y);
+      if (pt.kind == 1) {
+        float hw = pt.w * 0.5f, hh = pt.h * 0.5f;
+        test_onion(pt.x - hw, pt.y - hh);
+        test_onion(pt.x + hw, pt.y - hh);
+        test_onion(pt.x + hw, pt.y + hh);
+        test_onion(pt.x - hw, pt.y + hh);
+      }
+    }
+    for (const auto &d : app.proj.doors) {
+      if (d.floor != of) continue;
+      test_onion(d.x, d.y);
+    }
+    for (const auto &w : app.proj.windows) {
+      if (w.floor != of) continue;
+      test_onion(w.x, w.y);
+    }
+    for (const auto &c : app.proj.containers) {
+      if (c.floor != of) continue;
+      test_onion(c.x - c.w * 0.5f, c.y - c.h * 0.5f);
+      test_onion(c.x + c.w * 0.5f, c.y - c.h * 0.5f);
+      test_onion(c.x + c.w * 0.5f, c.y + c.h * 0.5f);
+      test_onion(c.x - c.w * 0.5f, c.y + c.h * 0.5f);
+    }
+    for (const auto &f : app.proj.facilities) {
+      if (f.floor != of) continue;
+      test_onion(f.x, f.y);
+    }
+    for (const auto &it : app.proj.items) {
+      if (it.floor != of) continue;
+      test_onion(it.x, it.y);
+    }
+    for (const auto &p : app.proj.puzzles) {
+      if (p.floor != of) continue;
+      test_onion(p.x, p.y);
+    }
+    for (const auto &f : app.proj.files) {
+      if (f.floor != of) continue;
+      test_onion(f.x, f.y);
+    }
+  }
   if (found && out) *out = best;
   return found;
 }
@@ -434,6 +546,52 @@ static void collect_guide_candidates(const EdApp &app,
   for (const auto &p : app.proj.portals) {
     if (p.floor != app.cur_floor) continue;
     add(p.x, p.y);
+  }
+  if (onion_snap_active(app)) {
+    int of = app.onion_floor;
+    for (const auto &r : app.proj.rooms) {
+      if (r.floor != of) continue;
+      for (const auto &v : r.poly) add(v.x, v.y);
+      for (const auto &h : r.holes) {
+        for (const auto &v : h) add(v.x, v.y);
+      }
+    }
+    for (const auto &w : app.proj.walls) {
+      if (w.floor != of) continue;
+      add(w.x0, w.y0);
+      add(w.x1, w.y1);
+    }
+    for (const auto &s : app.proj.stairs) {
+      if (s.floor != of) continue;
+      add(s.x0, s.y0);
+      add(s.x1, s.y0);
+      add(s.x1, s.y1);
+      add(s.x0, s.y1);
+      add((s.x0 + s.x1) * 0.5f, (s.y0 + s.y1) * 0.5f);
+    }
+    for (const auto &p : app.proj.portals) {
+      if (p.floor != of) continue;
+      add(p.x, p.y);
+      if (p.kind == 1) {
+        float hw = p.w * 0.5f, hh = p.h * 0.5f;
+        add(p.x - hw, p.y - hh);
+        add(p.x + hw, p.y - hh);
+        add(p.x + hw, p.y + hh);
+        add(p.x - hw, p.y + hh);
+      }
+    }
+    for (const auto &d : app.proj.doors) {
+      if (d.floor != of) continue;
+      add(d.x, d.y);
+    }
+    for (const auto &w : app.proj.windows) {
+      if (w.floor != of) continue;
+      add(w.x, w.y);
+    }
+    for (const auto &f : app.proj.facilities) {
+      if (f.floor != of) continue;
+      add(f.x, f.y);
+    }
   }
 }
 
@@ -671,11 +829,10 @@ static void test_wall_seg(WallSnap &best, Vec2 a, Vec2 b, Vec2 p,
   }
 }
 
-static WallSnap nearest_wall_snap(const EdApp &app, Vec2 p) {
-  WallSnap best;
-  float max_d = 15.0f / std::max(app.zoom, 0.05f);
+static void scan_wall_snap_floor(const EdApp &app, int floor, Vec2 p,
+                                 float max_d, WallSnap &best) {
   for (const auto &r : app.proj.rooms) {
-    if (r.floor != app.cur_floor || !r.auto_walls) continue;
+    if (r.floor != floor || !r.auto_walls) continue;
     std::vector<Vec2> flat;
     ed_room_flatten_poly(r, flat);
     for (size_t i = 0; i < flat.size(); i++) {
@@ -688,7 +845,7 @@ static WallSnap nearest_wall_snap(const EdApp &app, Vec2 p) {
     }
   }
   for (const auto &w : app.proj.walls) {
-    if (w.floor != app.cur_floor) continue;
+    if (w.floor != floor) continue;
     if (w.kind == EWALL_ARC) {
       Vec2 p0{ w.x0, w.y0 }, p1{ w.x1, w.y1 }, c{ w.cx, w.cy };
       Vec2 prev = p0;
@@ -703,6 +860,15 @@ static WallSnap nearest_wall_snap(const EdApp &app, Vec2 p) {
     } else {
       test_wall_seg(best, Vec2{ w.x0, w.y0 }, Vec2{ w.x1, w.y1 }, p, max_d);
     }
+  }
+}
+
+static WallSnap nearest_wall_snap(const EdApp &app, Vec2 p) {
+  WallSnap best;
+  float max_d = 15.0f / std::max(app.zoom, 0.05f);
+  scan_wall_snap_floor(app, app.cur_floor, p, max_d, best);
+  if (!best.found && onion_snap_active(app)) {
+    scan_wall_snap_floor(app, app.onion_floor, p, max_d, best);
   }
   return best;
 }
@@ -1655,6 +1821,9 @@ static void process_hotkeys(EdApp &app) {
     app.modal = 1;
     if (app.modal_path[0] == '\0') snprintf(app.modal_path, sizeof(app.modal_path), "%s", "map.json");
   }
+  if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+    ed_onion_set_enabled(app, !app.onion_enabled);
+  }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
     if (app.proj.current_path.empty()) {
       app.modal = 2;
@@ -2361,8 +2530,23 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
     } else if (app.tool == TOOL_ITEM || app.tool == TOOL_CONTAINER ||
                app.tool == TOOL_PUZZLE || app.tool == TOOL_PORTAL ||
                app.tool == TOOL_FACILITY) {
-      app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
-      app.snap_kind = sk;
+      WallSnap window_snap;
+      if (app.tool == TOOL_FACILITY && app.facility_sub == 3) {
+        window_snap = nearest_wall_snap(app, raw);
+        if (window_snap.found) {
+          app.snap_pos = window_snap.p;
+          app.snap_kind = 3;
+          sk = 3;
+        } else {
+          app.snap_pos =
+              snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
+          app.snap_kind = sk;
+        }
+      } else {
+        app.snap_pos =
+            snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
+        app.snap_kind = sk;
+      }
       Vec2 p = app.snap_pos;
       if (left_clicked) {
         uint32_t nu = 0;
@@ -2450,12 +2634,11 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
             nu = e.uid;
             app.proj.files.push_back(std::move(e));
           } else {
-            WallSnap wsnap = nearest_wall_snap(app, raw);
             EdWindow e;
             e.uid = app.proj.alloc_uid();
             e.floor = app.cur_floor;
             e.x = p.x; e.y = p.y;
-            e.horizontal = wsnap.found ? wsnap.horizontal : true;
+            e.horizontal = window_snap.found ? window_snap.horizontal : true;
             e.boarded = app.window_boarded;
             nu = e.uid;
             app.proj.windows.push_back(e);
@@ -2886,7 +3069,7 @@ static void ui_links_section(EdApp &app, uint32_t uid) {
       int fl = -1;
       Vec2 pos;
       if (app.proj.find_obj_floor(other, &fl)) {
-        if (fl >= 0 && fl < (int)app.proj.floors.size()) app.cur_floor = fl;
+        ed_switch_cur_floor(app, fl);
         ed_ui_select_only(app, other);
         if (app.proj.find_obj_pos(other, &pos)) ed_ui_center_on(app, pos.x, pos.y);
       }
@@ -3371,6 +3554,20 @@ static void ui_floor_inspector(EdApp &app) {
                          "Failed to load image (check path)");
     }
   }
+  ImGui::SeparatorText("Onion Skin (Other Floor)");
+  {
+    bool onion_on = app.onion_enabled;
+    if (ImGui::Checkbox("Show Onion Skin [O]", &onion_on)) {
+      ed_onion_set_enabled(app, onion_on);
+    }
+    if (floor_combo("Onion Floor", &app.onion_floor, app.proj)) {
+      if (app.onion_floor != app.cur_floor) app.onion_enabled = true;
+    }
+    ImGui::SliderFloat("Onion Opacity", &app.onion_opacity, 0.05f, 0.95f,
+                       "%.2f");
+    ImGui::Checkbox("Snap to Onion Floor", &app.onion_snap);
+    ImGui::Checkbox("Draw Onion On Top", &app.onion_on_top);
+  }
   ImGui::SeparatorText("Player Start");
   EdPlayerStart &ps = app.proj.player_start;
   if (floor_combo("Start floor", &ps.floor, app.proj)) {}
@@ -3381,11 +3578,11 @@ static void ui_floor_inspector(EdApp &app) {
     ps.angle = deg * kPi / 180.0f;
   }
   if (ImGui::Button("Select Player Start", ImVec2(-1.0f, 0.0f))) {
-    app.cur_floor = ps.floor;
+    ed_switch_cur_floor(app, ps.floor);
     ed_ui_select_only(app, ED_UID_PLAYER_START);
   }
   if (ImGui::Button("Center on Player Start", ImVec2(-1.0f, 0.0f))) {
-    app.cur_floor = ps.floor;
+    ed_switch_cur_floor(app, ps.floor);
     ed_ui_center_on(app, ps.x, ps.y);
   }
   ImGui::SeparatorText("Floor Counts");
@@ -3720,7 +3917,7 @@ static void ui_right_panel(EdApp &app, float x, float y, float w, float h) {
             if (ImGui::Selectable(lbl, false,
                                   ImGuiSelectableFlags_AllowDoubleClick)) {
               int target_floor = (ff == app.cur_floor) ? ff : ft;
-              if (target_floor >= 0) app.cur_floor = target_floor;
+              if (target_floor >= 0) ed_switch_cur_floor(app, target_floor);
               ed_ui_select_only(app, l.from_uid);
               if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 Vec2 p;
@@ -3894,6 +4091,14 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
       }
       if (ImGui::MenuItem("Guides", nullptr, &app.snap_guides)) {
       }
+      {
+        bool onion_on = app.onion_enabled;
+        if (ImGui::MenuItem("Onion Skin [O]", nullptr, &onion_on)) {
+          ed_onion_set_enabled(app, onion_on);
+        }
+      }
+      ImGui::MenuItem("Snap to Onion Floor", nullptr, &app.onion_snap);
+      ImGui::MenuItem("Draw Onion On Top", nullptr, &app.onion_on_top);
       if (ImGui::MenuItem("Toggle Room Labels", nullptr, &app.show_room_labels)) {
       }
       if (ImGui::BeginMenu("Room Color Preview")) {
@@ -3949,7 +4154,7 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
           if (app.proj.floors[(size_t)i].area == 0) { target = i; break; }
         }
       }
-      if (target >= 0) { app.cur_floor = target; cancel_drafts(app); }
+      if (target >= 0) { ed_switch_cur_floor(app, target); cancel_drafts(app); }
     }
     if (rpd_area) ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, 2.0f);
@@ -3959,7 +4164,7 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
       for (int i = 0; i < (int)app.proj.floors.size(); i++) {
         if (app.proj.floors[(size_t)i].area == 1) { target = i; break; }
       }
-      if (target >= 0) { app.cur_floor = target; cancel_drafts(app); }
+      if (target >= 0) { ed_switch_cur_floor(app, target); cancel_drafts(app); }
     }
     if (!rpd_area && curfl) ImGui::PopStyleColor();
   }
@@ -3980,7 +4185,7 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
     if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.34f, 0.39f, 1.0f));
     if (ImGui::Button(lbl, ImVec2(0.0f, 24.0f))) {
       if (app.cur_floor != i) {
-        app.cur_floor = i;
+        ed_switch_cur_floor(app, i);
         cancel_drafts(app);
       }
     }
@@ -3999,7 +4204,7 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
     nf.ref_opacity = 0.45f;
     nf.ref_x = 0.0f; nf.ref_y = 0.0f; nf.ref_scale = 1.0f;
     app.proj.floors.push_back(nf);
-    app.cur_floor = (int)app.proj.floors.size() - 1;
+    ed_switch_cur_floor(app, (int)app.proj.floors.size() - 1);
     cancel_drafts(app);
   }
   ImGui::SameLine(0.0f, 14.0f);
@@ -4020,6 +4225,47 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
   ImGui::Checkbox("Ortho 90/45", &app.snap_ortho);
   ImGui::SameLine(0.0f, 4.0f);
   ImGui::Checkbox("Guides", &app.snap_guides);
+  ImGui::SameLine(0.0f, 8.0f);
+  {
+    std::string onion_short = floor_short_name(app.proj, app.onion_floor);
+    char onion_lbl[64];
+    if (app.onion_enabled) {
+      snprintf(onion_lbl, sizeof(onion_lbl), "[O] Onion: %s",
+               onion_short.c_str());
+    } else {
+      snprintf(onion_lbl, sizeof(onion_lbl), "[O] Onion: OFF");
+    }
+    if (app.onion_enabled) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.42f, 0.48f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.14f, 0.52f, 0.58f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.08f, 0.34f, 0.40f, 1.0f));
+    }
+    if (ImGui::Button(onion_lbl, ImVec2(0.0f, 24.0f))) {
+      ed_onion_set_enabled(app, !app.onion_enabled);
+    }
+    if (app.onion_enabled) ImGui::PopStyleColor(3);
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::SetNextItemWidth(62.0f);
+    std::string onion_preview = floor_short_name(app.proj, app.onion_floor);
+    if (ImGui::BeginCombo("##onionfl", onion_preview.c_str())) {
+      for (int i = 0; i < nfloors; i++) {
+        std::string sf = floor_short_name(app.proj, i);
+        char lbl[96];
+        snprintf(lbl, sizeof(lbl), "%s##onionfl%d", sf.c_str(), i);
+        bool sel = (app.onion_floor == i);
+        if (ImGui::Selectable(lbl, sel)) {
+          if (app.onion_floor != i) {
+            app.onion_floor = i;
+            if (app.onion_floor != app.cur_floor) app.onion_enabled = true;
+          }
+        }
+        if (sel) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
+    }
+  }
   ImGui::SameLine(0.0f, 8.0f);
   static const float sizes[4] = { 2.0f, 4.0f, 8.0f, 16.0f };
   int gsel = 0;

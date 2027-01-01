@@ -24,6 +24,7 @@ static char s_snap_path[1024];
 static char s_project_path[1024];
 static bool s_import_game = false;
 static int s_floor_arg = -1;
+static int s_onion_floor_arg = -1;
 static bool s_preview_flag = false;
 static bool s_no_ref = false;
 static float s_ref_opacity_override = -1.0f;
@@ -92,6 +93,11 @@ static void app_init(void) {
   }
   if (s_app.cur_floor < 0 || s_app.cur_floor >= (int)s_app.proj.floors.size()) {
     s_app.cur_floor = 0;
+  }
+  if (s_onion_floor_arg >= 0 &&
+      s_onion_floor_arg < (int)s_app.proj.floors.size()) {
+    s_app.onion_enabled = true;
+    s_app.onion_floor = s_onion_floor_arg;
   }
   if (s_preview_flag) {
     s_app.preview_mode = true;
@@ -172,6 +178,9 @@ sapp_desc sokol_main(int argc, char *argv[]) {
       s_import_game = true;
     } else if (strcmp(argv[i], "--floor") == 0 && i + 1 < argc) {
       s_floor_arg = atoi(argv[++i]);
+    } else if (strcmp(argv[i], "--onion") == 0 && i + 1 < argc) {
+      int fl = atoi(argv[++i]);
+      if (fl >= 0) s_onion_floor_arg = fl;
     } else if (strcmp(argv[i], "--preview") == 0) {
       s_preview_flag = true;
     } else if (strcmp(argv[i], "--no-ref") == 0) {
