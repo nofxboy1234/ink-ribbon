@@ -893,7 +893,7 @@ static int parse_rooms(Ctx *c, const JVal *root) {
     }
     r->revealed = r->initially_revealed;
     r->reveal = r->revealed ? 1.0f : 0.0f;
-    r->outlined = true;
+    r->outlined = false;
     r->search_mix = r->color_mode == 2 ? 1.0f : 0.0f;
 
     CRoom cr;
