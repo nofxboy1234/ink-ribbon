@@ -172,6 +172,7 @@ struct EdStair {
   float y1 = 0.0f;
   bool vertical_run = true;
   int step_count = 12;
+  float step_size = 0.0f;
   int fade_dir = 1;
   bool rail_l = false;
   bool rail_r = false;
@@ -184,6 +185,17 @@ struct EdStair {
   float dest_x = 0.0f;
   float dest_y = 0.0f;
 };
+
+static inline int ed_stair_tread_count(const EdStair &s) {
+  float span = s.vertical_run ? std::fabs(s.y1 - s.y0) : std::fabs(s.x1 - s.x0);
+  if (s.step_size > 0.5f && span > 0.5f) {
+    int n = (int)std::floor(span / s.step_size);
+    if (n < 1) n = 1;
+    if (n > 256) n = 256;
+    return n;
+  }
+  return s.step_count > 0 ? s.step_count : 12;
+}
 
 struct EdPortal {
   uint32_t uid = 0;

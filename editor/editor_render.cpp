@@ -1065,6 +1065,38 @@ static void draw_line_s(ImDrawList *dl, float x0, float y0, float x1, float y1,
   dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, th);
 }
 
+static void draw_dashed_line_s(ImDrawList *dl, ImVec2 a, ImVec2 b, ImU32 col,
+                               float th, float dash, float gap) {
+  float dx = b.x - a.x;
+  float dy = b.y - a.y;
+  float len = std::sqrt(dx * dx + dy * dy);
+  if (len < 1.0f || dash <= 0.0f) return;
+  float ux = dx / len;
+  float uy = dy / len;
+  float stride = dash + gap;
+  for (float d = 0.0f; d < len; d += stride) {
+    float e = std::min(d + dash, len);
+    dl->AddLine(ImVec2(a.x + ux * d, a.y + uy * d),
+                ImVec2(a.x + ux * e, a.y + uy * e), col, th);
+  }
+}
+
+static void draw_guide_marker_s(ImDrawList *dl, ImVec2 p) {
+  const float r = 4.5f;
+  ImU32 c = col_hex(0x40e0ff, 0.95f);
+  ImU32 fill = col_hex(0x40e0ff, 0.28f);
+  ImVec2 pts[4] = {
+    ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
+    ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)
+  };
+  dl->AddConvexPolyFilled(pts, 4, fill);
+  dl->AddPolyline(pts, 4, c, ImDrawFlags_Closed, 1.5f);
+  dl->AddLine(ImVec2(p.x - r * 1.55f, p.y),
+              ImVec2(p.x + r * 1.55f, p.y), c, 1.0f);
+  dl->AddLine(ImVec2(p.x, p.y - r * 1.55f),
+              ImVec2(p.x, p.y + r * 1.55f), c, 1.0f);
+}
+
 static void draw_item_shape_icon(ImDrawList *dl, int item_id, float cx, float cy,
                                  float size, float alpha) {
   const ItemDef *d = item_def((ItemId)item_id);
@@ -1461,22 +1493,39 @@ static void draw_stairs_map(const MapDraw &m, const EdStair &s) {
   ImVec2 p1 = ms(m, s.x1, s.y1);
   float x0 = std::min(p0.x, p1.x), x1 = std::max(p0.x, p1.x);
   float y0 = std::min(p0.y, p1.y), y1 = std::max(p0.y, p1.y);
-  int steps = s.step_count > 0 ? s.step_count : 12;
   float th = clampf_local(1.9f * m.zoom, 1.0f, 3.2f);
   uint32_t base = 0x5c5c53;
-  for (int i = 0; i < steps; i++) {
-    float along = ((float)i + 0.5f) / (float)steps;
+  auto draw_tread = [&](float along) {
     float fade;
     if (s.fade_dir > 0) fade = 1.0f - along * 0.88f;
     else if (s.fade_dir < 0) fade = 0.12f + along * 0.88f;
     else fade = 0.72f - along * 0.34f;
     fade = clampf_local(fade, 0.10f, 1.0f);
     if (s.vertical_run) {
-      float y = y0 + (along) * (y1 - y0);
+      float y = y0 + along * (y1 - y0);
       draw_line_s(m.dl, x0, y, x1, y, th, col_hex(base, fade));
     } else {
-      float x = x0 + (along) * (x1 - x0);
+      float x = x0 + along * (x1 - x0);
       draw_line_s(m.dl, x, y0, x, y1, th, col_hex(base, fade));
+    }
+  };
+  if (s.step_size > 0.5f) {
+    float span_px = s.vertical_run ? std::fabs(s.y1 - s.y0)
+                                   : std::fabs(s.x1 - s.x0);
+    int drawn = 0;
+    if (span_px > 0.5f) {
+      for (int i = 0; i < 256; i++) {
+        float pos = ((float)i + 0.5f) * s.step_size;
+        if (pos >= span_px) break;
+        draw_tread(pos / span_px);
+        drawn++;
+      }
+    }
+    if (drawn == 0) draw_tread(0.5f);
+  } else {
+    int steps = s.step_count > 0 ? s.step_count : 12;
+    for (int i = 0; i < steps; i++) {
+      draw_tread(((float)i + 0.5f) / (float)steps);
     }
   }
   ImU32 rail = col_hex(base, 0.86f);
@@ -2063,15 +2112,40 @@ static void draw_ghosts(const MapDraw &m) {
                         col_rgba(92, 92, 83, 70));
       dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1),
                   col_rgba(232, 232, 220, 230), 0, 0, 1.8f);
-      int steps = app.stair_steps > 0 ? app.stair_steps : 12;
-      for (int i = 1; i < steps; i++) {
-        float t = (float)i / (float)steps;
+      auto ghost_tread = [&](float along) {
+        float fade;
+        if (app.stair_fade_dir > 0) fade = 1.0f - along * 0.88f;
+        else if (app.stair_fade_dir < 0) fade = 0.12f + along * 0.88f;
+        else fade = 0.72f - along * 0.34f;
+        fade = clampf_local(fade, 0.10f, 1.0f);
+        int alpha = (int)(clampf_local(0.42f + 0.58f * fade, 0.0f, 1.0f) *
+                          155.0f);
         if (app.stair_vertical) {
-          float y = y0 + (y1 - y0) * t;
-          draw_line_s(dl, x0, y, x1, y, 1.0f, col_rgba(200, 200, 190, 130));
+          float y = y0 + (y1 - y0) * along;
+          draw_line_s(dl, x0, y, x1, y, 1.0f, col_rgba(210, 210, 200, alpha));
         } else {
-          float x = x0 + (x1 - x0) * t;
-          draw_line_s(dl, x, y0, x, y1, 1.0f, col_rgba(200, 200, 190, 130));
+          float x = x0 + (x1 - x0) * along;
+          draw_line_s(dl, x, y0, x, y1, 1.0f, col_rgba(210, 210, 200, alpha));
+        }
+      };
+      if (app.stair_step_size > 0.5f) {
+        float span_px = app.stair_vertical
+                            ? std::fabs(app.draft_rect_b.y - app.draft_rect_a.y)
+                            : std::fabs(app.draft_rect_b.x - app.draft_rect_a.x);
+        int drawn = 0;
+        if (span_px > 0.5f) {
+          for (int i = 0; i < 256; i++) {
+            float pos = ((float)i + 0.5f) * app.stair_step_size;
+            if (pos >= span_px) break;
+            ghost_tread(pos / span_px);
+            drawn++;
+          }
+        }
+        if (drawn == 0) ghost_tread(0.5f);
+      } else {
+        int steps = app.stair_steps > 0 ? app.stair_steps : 12;
+        for (int i = 1; i < steps; i++) {
+          ghost_tread((float)i / (float)steps);
         }
       }
     }
@@ -2207,6 +2281,44 @@ static void draw_ghosts(const MapDraw &m) {
                 col_rgba(110, 200, 255, 200), 0, 0, 1.4f);
   }
 
+  if (!app.preview_mode && app.cursor_in_canvas) {
+    const ImU32 guide_soft = col_hex(0x40e0ff, 0.16f);
+    const ImU32 guide_main = col_hex(0x40e0ff, 200.0f / 255.0f);
+    const ImU32 guide_hot = col_hex(0x40e0ff, 0.96f);
+    if (app.guide_x_active) {
+      ImVec2 ref = ms(m, app.guide_x_ref.x, app.guide_x_ref.y);
+      ImVec2 snap = ms(m, app.snap_pos.x, app.snap_pos.y);
+      float gx = ms(m, app.guide_x, 0.0f).x;
+      draw_dashed_line_s(dl, ImVec2(gx, m.canvas_t),
+                         ImVec2(gx, m.canvas_b), guide_soft, 1.0f, 8.0f, 6.0f);
+      float y0 = std::min(ref.y, snap.y) - 48.0f;
+      float y1 = std::max(ref.y, snap.y) + 48.0f;
+      draw_dashed_line_s(dl, ImVec2(gx, y0), ImVec2(gx, y1), guide_main,
+                         1.25f, 6.0f, 4.0f);
+      if (std::fabs(ref.y - snap.y) > 0.5f) {
+        dl->AddLine(ImVec2(gx, std::min(ref.y, snap.y)),
+                    ImVec2(gx, std::max(ref.y, snap.y)), guide_hot, 1.35f);
+      }
+      draw_guide_marker_s(dl, ref);
+    }
+    if (app.guide_y_active) {
+      ImVec2 ref = ms(m, app.guide_y_ref.x, app.guide_y_ref.y);
+      ImVec2 snap = ms(m, app.snap_pos.x, app.snap_pos.y);
+      float gy = ms(m, 0.0f, app.guide_y).y;
+      draw_dashed_line_s(dl, ImVec2(m.canvas_l, gy),
+                         ImVec2(m.canvas_r, gy), guide_soft, 1.0f, 8.0f, 6.0f);
+      float x0 = std::min(ref.x, snap.x) - 48.0f;
+      float x1 = std::max(ref.x, snap.x) + 48.0f;
+      draw_dashed_line_s(dl, ImVec2(x0, gy), ImVec2(x1, gy), guide_main,
+                         1.25f, 6.0f, 4.0f);
+      if (std::fabs(ref.x - snap.x) > 0.5f) {
+        dl->AddLine(ImVec2(std::min(ref.x, snap.x), gy),
+                    ImVec2(std::max(ref.x, snap.x), gy), guide_hot, 1.35f);
+      }
+      draw_guide_marker_s(dl, ref);
+    }
+  }
+
   if (app.snap_kind != 0 && app.cursor_in_canvas) {
     ImVec2 c = ms(m, app.snap_pos.x, app.snap_pos.y);
     ImU32 sc;
@@ -2214,6 +2326,12 @@ static void draw_ghosts(const MapDraw &m) {
     else if (app.snap_kind == 3) sc = col_rgba(255, 216, 88, 245);
     else sc = col_rgba(92, 216, 255, 235);
     dl->AddCircle(c, 8.0f, sc, 18, 1.8f);
+    if (app.snap_kind == 3) {
+      dl->AddLine(ImVec2(c.x - 12.0f, c.y), ImVec2(c.x + 12.0f, c.y), sc,
+                  1.2f);
+      dl->AddLine(ImVec2(c.x, c.y - 12.0f), ImVec2(c.x, c.y + 12.0f), sc,
+                  1.2f);
+    }
     draw_circle_s(dl, c.x, c.y, 1.7f, sc);
   }
 }

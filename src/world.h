@@ -325,6 +325,7 @@ typedef struct StairGraphic {
   int fade_dir; /* +1 fades toward +axis, -1 toward -axis, 0 subtle +axis */
   bool vertical_run; /* false: horizontal corridor, true: north-south flight */
   bool rail_l, rail_r, rail_t, rail_b;
+  float step_size; /* world units; 0 = use lines/count */
 } StairGraphic;
 
 typedef struct StairLink {

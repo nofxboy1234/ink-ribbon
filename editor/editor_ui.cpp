@@ -13,8 +13,13 @@
 #include "imgui.h"
 
 #include "editor_render.h"
+#include "editor_poly.h"
 
 static const float kPi = 3.14159265358979323846f;
+
+static bool do_union_rooms(EdApp &app,
+                           const std::vector<uint32_t> &room_uids);
+static bool auto_union_new_room(EdApp &app, uint32_t new_uid);
 
 static float clampf_u(float v, float a, float b) {
   return v < a ? a : (v > b ? b : v);
@@ -319,7 +324,7 @@ static Vec2 snap_grid_val(const EdApp &app, Vec2 p) {
 }
 
 static bool nearest_vertex_snap(const EdApp &app, Vec2 p, uint32_t exclude,
-                                Vec2 *out) {
+                                const Vec2 *exclude_pt, Vec2 *out) {
   float best_d2 = 1e30f;
   Vec2 best{ 0, 0 };
   bool found = false;
@@ -327,6 +332,11 @@ static bool nearest_vertex_snap(const EdApp &app, Vec2 p, uint32_t exclude,
   float max_d2 = max_d * max_d;
   auto test = [&](float x, float y, uint32_t uid) {
     if (exclude != 0 && uid == exclude) return;
+    if (exclude_pt &&
+        std::fabs(x - exclude_pt->x) <= 1e-3f &&
+        std::fabs(y - exclude_pt->y) <= 1e-3f) {
+      return;
+    }
     float dx = p.x - x, dy = p.y - y;
     float d2 = dx * dx + dy * dy;
     if (d2 < best_d2 && d2 <= max_d2) {
@@ -338,6 +348,9 @@ static bool nearest_vertex_snap(const EdApp &app, Vec2 p, uint32_t exclude,
   for (const auto &r : app.proj.rooms) {
     if (r.floor != app.cur_floor) continue;
     for (const auto &v : r.poly) test(v.x, v.y, r.uid);
+    for (const auto &h : r.holes) {
+      for (const auto &v : h) test(v.x, v.y, r.uid);
+    }
   }
   for (const auto &w : app.proj.walls) {
     if (w.floor != app.cur_floor) continue;
@@ -375,18 +388,232 @@ static bool nearest_vertex_snap(const EdApp &app, Vec2 p, uint32_t exclude,
   return found;
 }
 
-static Vec2 snap_point(EdApp &app, Vec2 raw, uint32_t exclude, bool have_anchor,
-                       Vec2 anchor, int *out_kind) {
+static void collect_guide_candidates(const EdApp &app,
+                                     const Vec2 *exclude_pt,
+                                     std::vector<Vec2> &out) {
+  out.clear();
+  auto add = [&](float x, float y) {
+    if (exclude_pt &&
+        std::fabs(x - exclude_pt->x) <= 1e-3f &&
+        std::fabs(y - exclude_pt->y) <= 1e-3f) {
+      return;
+    }
+    out.push_back(Vec2{ x, y });
+  };
+  for (const auto &r : app.proj.rooms) {
+    if (r.floor != app.cur_floor) continue;
+    for (const auto &v : r.poly) add(v.x, v.y);
+    for (const auto &h : r.holes) {
+      for (const auto &v : h) add(v.x, v.y);
+    }
+  }
+  for (const auto &w : app.proj.walls) {
+    if (w.floor != app.cur_floor) continue;
+    add(w.x0, w.y0);
+    add(w.x1, w.y1);
+  }
+  for (const auto &p : app.draft_pts) add(p.x, p.y);
+  for (const auto &s : app.proj.stairs) {
+    if (s.floor != app.cur_floor) continue;
+    add(s.x0, s.y0);
+    add(s.x1, s.y0);
+    add(s.x1, s.y1);
+    add(s.x0, s.y1);
+  }
+  for (const auto &d : app.proj.doors) {
+    if (d.floor != app.cur_floor) continue;
+    add(d.x, d.y);
+  }
+  for (const auto &w : app.proj.windows) {
+    if (w.floor != app.cur_floor) continue;
+    add(w.x, w.y);
+  }
+  for (const auto &p : app.proj.portals) {
+    if (p.floor != app.cur_floor) continue;
+    add(p.x, p.y);
+  }
+}
+
+static bool find_best_guide_x(const std::vector<Vec2> &cands, Vec2 raw,
+                              float tol, Vec2 *out) {
+  bool found = false;
+  float best_dx = tol + 1.0f;
+  float best_dy = 1e30f;
+  Vec2 best{ 0.0f, 0.0f };
+  for (const auto &c : cands) {
+    float dx = std::fabs(c.x - raw.x);
+    if (dx > tol) continue;
+    float dy = std::fabs(c.y - raw.y);
+    if (!found || dx < best_dx - 1e-6f ||
+        (std::fabs(dx - best_dx) <= 1e-6f && dy < best_dy)) {
+      found = true;
+      best_dx = dx;
+      best_dy = dy;
+      best = c;
+    }
+  }
+  if (found && out) *out = best;
+  return found;
+}
+
+static bool find_best_guide_y(const std::vector<Vec2> &cands, Vec2 raw,
+                              float tol, Vec2 *out) {
+  bool found = false;
+  float best_dy = tol + 1.0f;
+  float best_dx = 1e30f;
+  Vec2 best{ 0.0f, 0.0f };
+  for (const auto &c : cands) {
+    float dy = std::fabs(c.y - raw.y);
+    if (dy > tol) continue;
+    float dx = std::fabs(c.x - raw.x);
+    if (!found || dy < best_dy - 1e-6f ||
+        (std::fabs(dy - best_dy) <= 1e-6f && dx < best_dx)) {
+      found = true;
+      best_dy = dy;
+      best_dx = dx;
+      best = c;
+    }
+  }
+  if (found && out) *out = best;
+  return found;
+}
+
+static Vec2 snap_point(EdApp &app, Vec2 raw, uint32_t exclude,
+                       const Vec2 *exclude_pt, bool have_anchor, Vec2 anchor,
+                       int *out_kind) {
+  app.guide_x_active = false;
+  app.guide_y_active = false;
   Vec2 res = raw;
   int kind = 0;
   if (app.snap_vertex) {
     Vec2 v;
-    if (nearest_vertex_snap(app, raw, exclude, &v)) {
+    if (nearest_vertex_snap(app, raw, exclude, exclude_pt, &v)) {
       res = v;
       kind = 2;
     }
   }
-  if (kind == 0 && have_anchor && app.snap_ortho) {
+  bool guides_active =
+      app.snap_guides &&
+      (app.tool == TOOL_ROOM_POLY || app.tool == TOOL_WALL ||
+       app.tool == TOOL_ROOM_RECT ||
+       (app.tool == TOOL_SELECT && app.drag_mode == ED_DRAG_HANDLE &&
+        (app.drag_handle_kind == ED_HANDLE_ROOM_VERT ||
+         app.drag_handle_kind == ED_HANDLE_WALL_P0 ||
+         app.drag_handle_kind == ED_HANDLE_WALL_P1)));
+  if (kind == 0 && guides_active) {
+    std::vector<Vec2> cands;
+    collect_guide_candidates(app, exclude_pt, cands);
+    float gtol = 9.0f / std::max(app.zoom, 0.1f);
+    bool done = false;
+    if (have_anchor && app.snap_ortho) {
+      float dx = raw.x - anchor.x;
+      float dy = raw.y - anchor.y;
+      if (std::fabs(dx) > 1e-4f || std::fabs(dy) > 1e-4f) {
+        float ang = std::atan2(dy, dx);
+        float step = kPi / 4.0f;
+        float snapped = std::round(ang / step) * step;
+        float sn = std::sin(snapped);
+        float cs = std::cos(snapped);
+        bool horiz = std::fabs(sn) < 0.01f;
+        bool vert = std::fabs(cs) < 0.01f;
+        auto ortho_grid_fallback = [&]() {
+          float len = std::sqrt(dx * dx + dy * dy);
+          if (app.snap_grid) {
+            float g = app.grid_size > 0.5f ? app.grid_size : 8.0f;
+            len = std::round(len / g) * g;
+          }
+          res = Vec2{ anchor.x + cs * len, anchor.y + sn * len };
+          kind = 1;
+        };
+        if (horiz) {
+          Vec2 bx;
+          if (find_best_guide_x(cands, raw, gtol, &bx)) {
+            res = Vec2{ bx.x, anchor.y };
+            app.guide_x_active = true;
+            app.guide_x = bx.x;
+            app.guide_x_ref = bx;
+            kind = 3;
+          } else {
+            ortho_grid_fallback();
+          }
+          done = true;
+        } else if (vert) {
+          Vec2 by;
+          if (find_best_guide_y(cands, raw, gtol, &by)) {
+            res = Vec2{ anchor.x, by.y };
+            app.guide_y_active = true;
+            app.guide_y = by.y;
+            app.guide_y_ref = by;
+            kind = 3;
+          } else {
+            ortho_grid_fallback();
+          }
+          done = true;
+        } else {
+          Vec2 bx, by;
+          bool fbx = find_best_guide_x(cands, raw, gtol, &bx);
+          bool fby = find_best_guide_y(cands, raw, gtol, &by);
+          bool have_px = false, have_py = false;
+          Vec2 proj_x{ 0.0f, 0.0f }, proj_y{ 0.0f, 0.0f };
+          float d2x = 1e30f, d2y = 1e30f;
+          if (fbx && std::fabs(cs) > 1e-4f) {
+            float t = (bx.x - anchor.x) / cs;
+            proj_x = Vec2{ bx.x, anchor.y + sn * t };
+            float ddx = proj_x.x - raw.x, ddy = proj_x.y - raw.y;
+            d2x = ddx * ddx + ddy * ddy;
+            have_px = true;
+          }
+          if (fby && std::fabs(sn) > 1e-4f) {
+            float t = (by.y - anchor.y) / sn;
+            proj_y = Vec2{ anchor.x + cs * t, by.y };
+            float ddx = proj_y.x - raw.x, ddy = proj_y.y - raw.y;
+            d2y = ddx * ddx + ddy * ddy;
+            have_py = true;
+          }
+          if (have_px && (!have_py || d2x <= d2y)) {
+            res = proj_x;
+            app.guide_x_active = true;
+            app.guide_x = bx.x;
+            app.guide_x_ref = bx;
+            kind = 3;
+          } else if (have_py) {
+            res = proj_y;
+            app.guide_y_active = true;
+            app.guide_y = by.y;
+            app.guide_y_ref = by;
+            kind = 3;
+          } else {
+            ortho_grid_fallback();
+          }
+          done = true;
+        }
+      }
+    }
+    if (!done) {
+      Vec2 gridded = snap_grid_val(app, raw);
+      Vec2 bx, by;
+      bool fbx = find_best_guide_x(cands, raw, gtol, &bx);
+      bool fby = find_best_guide_y(cands, raw, gtol, &by);
+      if (fbx) {
+        res.x = bx.x;
+        app.guide_x_active = true;
+        app.guide_x = bx.x;
+        app.guide_x_ref = bx;
+      } else if (app.snap_grid) {
+        res.x = gridded.x;
+      }
+      if (fby) {
+        res.y = by.y;
+        app.guide_y_active = true;
+        app.guide_y = by.y;
+        app.guide_y_ref = by;
+      } else if (app.snap_grid) {
+        res.y = gridded.y;
+      }
+      if (fbx || fby) kind = 3;
+      else if (app.snap_grid) kind = 1;
+    }
+  } else if (kind == 0 && have_anchor && app.snap_ortho) {
     float dx = raw.x - anchor.x;
     float dy = raw.y - anchor.y;
     if (std::fabs(dx) > 1e-4f || std::fabs(dy) > 1e-4f) {
@@ -1057,7 +1284,7 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
     return;
   }
   if (h.kind == ED_HANDLE_PLAYER_POS) {
-    Vec2 sp = snap_point(app, cursor, h.uid, false, Vec2{ 0, 0 }, &sk);
+    Vec2 sp = snap_point(app, cursor, h.uid, nullptr, false, Vec2{ 0, 0 }, &sk);
     app.proj.player_start.x = sp.x;
     app.proj.player_start.y = sp.y;
     app.snap_pos = sp;
@@ -1067,7 +1294,8 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
   if (kind == OBJ_ROOM && h.kind == ED_HANDLE_ROOM_VERT) {
     EdRoom *r = find_uid(app.proj.rooms, h.uid);
     if (r && h.index >= 0 && h.index < (int)r->poly.size()) {
-      Vec2 sp = snap_point(app, cursor, h.uid, false, Vec2{ 0, 0 }, &sk);
+      Vec2 exclude_pt = r->poly[(size_t)h.index];
+      Vec2 sp = snap_point(app, cursor, 0, &exclude_pt, false, Vec2{ 0, 0 }, &sk);
       r->poly[(size_t)h.index] = sp;
       app.snap_pos = sp;
       app.snap_kind = sk;
@@ -1079,16 +1307,18 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
     if (!w) return;
     if (h.kind == ED_HANDLE_WALL_P0) {
       Vec2 anchor{ w->x1, w->y1 };
-      Vec2 sp = snap_point(app, cursor, h.uid, true, anchor, &sk);
+      Vec2 exclude_pt{ w->x0, w->y0 };
+      Vec2 sp = snap_point(app, cursor, 0, &exclude_pt, true, anchor, &sk);
       w->x0 = sp.x; w->y0 = sp.y;
       app.snap_pos = sp; app.snap_kind = sk;
     } else if (h.kind == ED_HANDLE_WALL_P1) {
       Vec2 anchor{ w->x0, w->y0 };
-      Vec2 sp = snap_point(app, cursor, h.uid, true, anchor, &sk);
+      Vec2 exclude_pt{ w->x1, w->y1 };
+      Vec2 sp = snap_point(app, cursor, 0, &exclude_pt, true, anchor, &sk);
       w->x1 = sp.x; w->y1 = sp.y;
       app.snap_pos = sp; app.snap_kind = sk;
     } else if (h.kind == ED_HANDLE_WALL_CTRL) {
-      Vec2 sp = snap_point(app, cursor, h.uid, false, Vec2{ 0, 0 }, &sk);
+      Vec2 sp = snap_point(app, cursor, h.uid, nullptr, false, Vec2{ 0, 0 }, &sk);
       w->cx = sp.x; w->cy = sp.y;
       app.snap_pos = sp; app.snap_kind = sk;
     }
@@ -1102,7 +1332,8 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
       Vec2{ s->x1, s->y1 }, Vec2{ s->x0, s->y1 }
     };
     Vec2 opp = corners[h.index ^ 2];
-    Vec2 sp = snap_point(app, cursor, h.uid, false, Vec2{ 0, 0 }, &sk);
+    Vec2 exclude_pt = corners[h.index];
+    Vec2 sp = snap_point(app, cursor, 0, &exclude_pt, false, Vec2{ 0, 0 }, &sk);
     s->x0 = std::min(opp.x, sp.x);
     s->x1 = std::max(opp.x, sp.x);
     s->y0 = std::min(opp.y, sp.y);
@@ -1111,7 +1342,7 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
     return;
   }
   if (h.kind == ED_HANDLE_BOX_CORNER) {
-    Vec2 sp = snap_point(app, cursor, h.uid, false, Vec2{ 0, 0 }, &sk);
+    Vec2 sp = snap_point(app, cursor, h.uid, nullptr, false, Vec2{ 0, 0 }, &sk);
     if (kind == OBJ_CONTAINER) {
       EdContainer *c = find_uid(app.proj.containers, h.uid);
       if (!c) return;
@@ -1195,6 +1426,7 @@ static void commit_room_poly(EdApp &app) {
   app.proj.rooms.push_back(std::move(r));
   app.draft_pts.clear();
   ed_ui_select_only(app, nu);
+  auto_union_new_room(app, nu);
 }
 
 static void finish_wall_tool(EdApp &app) {
@@ -1233,6 +1465,62 @@ static void handle_right_click_tool(EdApp &app) {
 static void ed_set_status(EdApp &app, const char *msg) {
   snprintf(app.status_msg, sizeof(app.status_msg), "%s", msg ? msg : "");
   app.status_msg_timer = 4.0f;
+}
+
+static void collect_selected_floor_rooms(const EdApp &app,
+                                         std::vector<uint32_t> &out) {
+  out.clear();
+  std::vector<uint32_t> found;
+  for (uint32_t uid : app.selection) {
+    const EdRoom *r = find_uid(app.proj.rooms, uid);
+    if (!r || r->floor != app.cur_floor) continue;
+    if (std::find(found.begin(), found.end(), uid) != found.end()) continue;
+    found.push_back(uid);
+  }
+  if (found.empty()) return;
+  uint32_t primary = found.back();
+  out.push_back(primary);
+  for (uint32_t uid : found) {
+    if (uid != primary) out.push_back(uid);
+  }
+}
+
+static bool do_union_rooms(EdApp &app,
+                           const std::vector<uint32_t> &room_uids) {
+  if (room_uids.size() < 2) return false;
+  EdUnionProjectStats stats;
+  if (!ed_project_union_rooms(app.proj, room_uids, &stats)) {
+    return false;
+  }
+  app.selection.clear();
+  for (size_t i = 1; i < stats.result_uids.size(); i++) {
+    app.selection.push_back(stats.result_uids[i]);
+  }
+  if (!stats.result_uids.empty()) {
+    app.selection.push_back(stats.result_uids[0]);
+  }
+  char buf[192];
+  snprintf(buf, sizeof(buf), "Unioned %d rooms -> %d room%s (%d vertices)",
+           stats.absorbed + 1, stats.islands,
+           stats.islands == 1 ? "" : "s", stats.vertices);
+  ed_set_status(app, buf);
+  return true;
+}
+
+static bool auto_union_new_room(EdApp &app, uint32_t new_uid) {
+  if (!app.new_room_auto_union) return false;
+  if (app.tool != TOOL_ROOM_RECT && app.tool != TOOL_ROOM_POLY) return false;
+  const EdRoom *nr = find_uid(app.proj.rooms, new_uid);
+  if (!nr || nr->floor != app.cur_floor) return false;
+  EdRoom new_copy = *nr;
+  std::vector<uint32_t> uids;
+  uids.push_back(new_uid);
+  for (const auto &r : app.proj.rooms) {
+    if (r.uid == new_uid || r.floor != app.cur_floor) continue;
+    if (ed_rooms_overlap_or_touch(new_copy, r)) uids.push_back(r.uid);
+  }
+  if (uids.size() < 2) return false;
+  return do_union_rooms(app, uids);
 }
 
 static void launch_playtest(EdApp &app, bool windowed) {
@@ -1409,6 +1697,11 @@ static void process_hotkeys(EdApp &app) {
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) set_tool(app, TOOL_PORTAL);
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) set_tool(app, TOOL_FACILITY);
     if (ImGui::IsKeyPressed(ImGuiKey_L, false)) set_tool(app, TOOL_LINK);
+    if (ImGui::IsKeyPressed(ImGuiKey_U, false)) {
+      std::vector<uint32_t> uids;
+      collect_selected_floor_rooms(app, uids);
+      if (uids.size() >= 2) do_union_rooms(app, uids);
+    }
   }
 }
 
@@ -1432,6 +1725,7 @@ static void create_room_rect(EdApp &app, Vec2 a, Vec2 b) {
   uint32_t nu = r.uid;
   app.proj.rooms.push_back(std::move(r));
   ed_ui_select_only(app, nu);
+  auto_union_new_room(app, nu);
 }
 
 static void create_stair_rect(EdApp &app, Vec2 a, Vec2 b) {
@@ -1446,6 +1740,7 @@ static void create_stair_rect(EdApp &app, Vec2 a, Vec2 b) {
   s.x0 = x0; s.y0 = y0; s.x1 = x1; s.y1 = y1;
   s.vertical_run = app.stair_vertical;
   s.step_count = app.stair_steps;
+  s.step_size = app.stair_step_size;
   s.fade_dir = app.stair_fade_dir;
   s.rail_l = app.stair_rail_l;
   s.rail_r = app.stair_rail_r;
@@ -1468,6 +1763,8 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
   (void)fb_h;
   (void)dt;
   ImGuiIO &io = ImGui::GetIO();
+  app.guide_x_active = false;
+  app.guide_y_active = false;
   if (!std::isfinite(io.MousePos.x) || !std::isfinite(io.MousePos.y) ||
       io.MousePos.x < -100000.0f || io.MousePos.y < -100000.0f) {
     app.cursor_screen_x = 0.0f;
@@ -1697,7 +1994,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
   } else if (app.drag_mode == ED_DRAG_CREATE_RECT ||
              app.drag_mode == ED_DRAG_CREATE_STAIR) {
     if (left_down) {
-      app.draft_rect_b = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+      app.draft_rect_b = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
       app.snap_pos = app.draft_rect_b;
       app.snap_kind = sk;
     }
@@ -1826,7 +2123,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
         }
       }
     } else if (app.tool == TOOL_ROOM_RECT || app.tool == TOOL_STAIR) {
-      app.snap_pos = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+      app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
       app.snap_kind = sk;
       if (left_clicked) {
         app.drag_mode = (app.tool == TOOL_ROOM_RECT) ? ED_DRAG_CREATE_RECT
@@ -1839,7 +2136,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
     } else if (app.tool == TOOL_ROOM_POLY) {
       bool have_anchor = !app.draft_pts.empty();
       Vec2 anchor = have_anchor ? app.draft_pts.back() : Vec2{ 0, 0 };
-      app.snap_pos = snap_point(app, raw, 0, have_anchor, anchor, &sk);
+      app.snap_pos = snap_point(app, raw, 0, nullptr, have_anchor, anchor, &sk);
       app.snap_kind = sk;
       if (dbl_click) {
         commit_room_poly(app);
@@ -1861,9 +2158,9 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
       bool have_anchor = !app.draft_pts.empty();
       Vec2 anchor = have_anchor ? app.draft_pts.back() : Vec2{ 0, 0 };
       if (app.wall_kind == EWALL_ARC) {
-        app.snap_pos = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+        app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
       } else {
-        app.snap_pos = snap_point(app, raw, 0, have_anchor, anchor, &sk);
+        app.snap_pos = snap_point(app, raw, 0, nullptr, have_anchor, anchor, &sk);
       }
       app.snap_kind = sk;
       if (app.wall_kind == EWALL_ARC) {
@@ -1905,7 +2202,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
         app.snap_pos = wsnap.p;
         app.snap_kind = 3;
       } else {
-        Vec2 sp = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+        Vec2 sp = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
         app.door_ghost_valid = true;
         app.door_ghost_pos = sp;
         app.door_ghost_horizontal = true;
@@ -1934,7 +2231,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
     } else if (app.tool == TOOL_ITEM || app.tool == TOOL_CONTAINER ||
                app.tool == TOOL_PUZZLE || app.tool == TOOL_PORTAL ||
                app.tool == TOOL_FACILITY) {
-      app.snap_pos = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+      app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
       app.snap_kind = sk;
       Vec2 p = app.snap_pos;
       if (left_clicked) {
@@ -2024,7 +2321,7 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
         if (nu) ed_ui_select_only(app, nu);
       }
     } else if (app.tool == TOOL_PLAYER_START) {
-      app.snap_pos = snap_point(app, raw, 0, false, Vec2{ 0, 0 }, &sk);
+      app.snap_pos = snap_point(app, raw, 0, nullptr, false, Vec2{ 0, 0 }, &sk);
       app.snap_kind = sk;
       if (left_clicked) {
         app.proj.push_undo();
@@ -2063,6 +2360,29 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
 /* Left tool palette                                                   */
 /* ------------------------------------------------------------------ */
 
+static bool stair_step_size_ui(const char *id, float *step_size) {
+  bool changed = false;
+  ImGui::PushID(id);
+  if (ImGui::DragFloat("Step size (px)", step_size, 0.25f, 0.0f, 64.0f,
+                       "%.1f")) {
+    changed = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("0 = use Step count; >0 = exact tread spacing in 4K px");
+  }
+  static const float kPresets[5] = { 0.0f, 6.0f, 8.0f, 10.0f, 12.0f };
+  static const char *kLabels[5] = { "Auto", "6", "8", "10", "12" };
+  for (int i = 0; i < 5; i++) {
+    if (i > 0) ImGui::SameLine(0.0f, 3.0f);
+    if (ImGui::SmallButton(kLabels[i])) {
+      *step_size = kPresets[i];
+      changed = true;
+    }
+  }
+  ImGui::PopID();
+  return changed;
+}
+
 static void ui_tool_options(EdApp &app) {
   ImGui::SeparatorText("Tool Options");
   switch (app.tool) {
@@ -2074,6 +2394,8 @@ static void ui_tool_options(EdApp &app) {
       ImGui::TextWrapped("%s", tool_hint(app.tool));
       ImGui::Checkbox("Auto walls", &app.new_room_auto_walls);
       ImGui::Checkbox("Outline only", &app.new_room_outline_only);
+      ImGui::Checkbox("Auto-union with overlapping rooms",
+                      &app.new_room_auto_union);
       const char *modes[3] = { "Auto", "Blue Completed", "Red Searching" };
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Color mode", &app.new_room_color, modes, 3);
@@ -2108,9 +2430,36 @@ static void ui_tool_options(EdApp &app) {
     }
     case TOOL_STAIR: {
       ImGui::Checkbox("Vertical run", &app.stair_vertical);
+      stair_step_size_ui("tool_stair_step", &app.stair_step_size);
       ImGui::InputInt("Steps", &app.stair_steps, 1, 4);
       if (app.stair_steps < 1) app.stair_steps = 1;
       if (app.stair_steps > 96) app.stair_steps = 96;
+      if (app.stair_step_size > 0.5f) {
+        bool have_eff = false;
+        int eff = 0;
+        if (app.draft_has_rect) {
+          float span = app.stair_vertical
+                           ? std::fabs(app.draft_rect_b.y - app.draft_rect_a.y)
+                           : std::fabs(app.draft_rect_b.x - app.draft_rect_a.x);
+          if (span > 0.5f) {
+            eff = (int)std::floor(span / app.stair_step_size);
+            if (eff < 1) eff = 1;
+            if (eff > 256) eff = 256;
+            have_eff = true;
+          }
+        }
+        if (!have_eff && !app.selection.empty()) {
+          const EdStair *sel = find_uid(app.proj.stairs,
+                                        app.selection.back());
+          if (sel) {
+            eff = ed_stair_tread_count(*sel);
+            have_eff = true;
+          }
+        }
+        if (have_eff) {
+          ImGui::TextDisabled("Effective steps: %d", eff);
+        }
+      }
       static const char *fades[3] = { "-1 (fade -axis)", "0 (subtle +axis)",
                                       "+1 (fade +axis)" };
       int fsel = app.stair_fade_dir + 1;
@@ -2471,8 +2820,14 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (ImGui::DragFloat("X1", &o->x1, 1.0f)) app.editing_inspector = true;
     if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) app.editing_inspector = true;
     if (ImGui::Checkbox("Vertical run", &o->vertical_run)) app.editing_inspector = true;
+    if (stair_step_size_ui("insp_stair_step", &o->step_size)) {
+      app.editing_inspector = true;
+    }
     if (ImGui::InputInt("Steps", &o->step_count, 1, 4)) app.editing_inspector = true;
     if (o->step_count < 1) o->step_count = 1;
+    if (o->step_size > 0.5f) {
+      ImGui::TextDisabled("Effective steps: %d", ed_stair_tread_count(*o));
+    }
     static const char *fades[3] = { "-1", "0", "+1" };
     int fs = o->fade_dir + 1; if (fs < 0) fs = 0; if (fs > 2) fs = 2;
     ImGui::SetNextItemWidth(-1.0f);
@@ -2748,6 +3103,25 @@ static void ui_right_panel(EdApp &app, float x, float y, float w, float h) {
       if (app.selection.empty()) {
         ui_floor_inspector(app);
       } else {
+        std::vector<uint32_t> union_uids;
+        collect_selected_floor_rooms(app, union_uids);
+        if (union_uids.size() >= 2) {
+          char lbl[96];
+          snprintf(lbl, sizeof(lbl),
+                   "Union %d Selected Rooms [U]##union_btn",
+                   (int)union_uids.size());
+          ImGui::PushStyleColor(ImGuiCol_Button,
+                                ImVec4(0.28f, 0.22f, 0.10f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                ImVec4(0.38f, 0.30f, 0.13f, 1.0f));
+          ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                                ImVec4(0.46f, 0.36f, 0.15f, 1.0f));
+          if (ImGui::Button(lbl, ImVec2(-1.0f, 28.0f))) {
+            do_union_rooms(app, union_uids);
+          }
+          ImGui::PopStyleColor(3);
+          ImGui::Spacing();
+        }
         uint32_t uid = app.selection.back();
         if (app.selection.size() > 1) {
           ImGui::TextDisabled("Selected: %d objects (primary: %s)",
@@ -3148,6 +3522,12 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
       if (ImGui::MenuItem("Duplicate Selected", "Ctrl+D", false, !app.selection.empty())) {
         duplicate_selected(app);
       }
+      std::vector<uint32_t> union_uids;
+      collect_selected_floor_rooms(app, union_uids);
+      if (ImGui::MenuItem("Union Selected Rooms [U]", nullptr, false,
+                          union_uids.size() >= 2)) {
+        do_union_rooms(app, union_uids);
+      }
       if (ImGui::MenuItem("Delete Selected", "Del", false, !app.selection.empty())) {
         app.proj.push_undo();
         for (uint32_t uid : app.selection) app.proj.delete_uid(uid);
@@ -3187,6 +3567,8 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
       if (ImGui::MenuItem("Toggle Links", "K", &app.show_links)) {
       }
       if (ImGui::MenuItem("Toggle Grid", "#", &app.show_grid)) {
+      }
+      if (ImGui::MenuItem("Guides", nullptr, &app.snap_guides)) {
       }
       if (ImGui::MenuItem("Toggle Room Labels", nullptr, &app.show_room_labels)) {
       }
@@ -3312,6 +3694,8 @@ static void ui_toolbar(EdApp &app, float menu_h, float fb_w) {
   ImGui::Checkbox("Vertex", &app.snap_vertex);
   ImGui::SameLine(0.0f, 4.0f);
   ImGui::Checkbox("Ortho 90/45", &app.snap_ortho);
+  ImGui::SameLine(0.0f, 4.0f);
+  ImGui::Checkbox("Guides", &app.snap_guides);
   ImGui::SameLine(0.0f, 8.0f);
   static const float sizes[4] = { 2.0f, 4.0f, 8.0f, 16.0f };
   int gsel = 0;

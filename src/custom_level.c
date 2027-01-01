@@ -1092,6 +1092,7 @@ static void parse_stairs(Ctx *c, const JVal *root) {
     s->lines = jv_int(v, "step_count", 12);
     if (s->lines <= 0) s->lines = 12;
     if (s->lines > 128) s->lines = 128;
+    s->step_size = (float)jv_num(v, "step_size", 0.0) / sc;
     s->fade_dir = jv_int(v, "fade_dir", 1);
     s->rail_l = jv_bool(v, "rail_l", false);
     s->rail_r = jv_bool(v, "rail_r", false);

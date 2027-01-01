@@ -61,6 +61,7 @@ struct EdApp {
   bool snap_grid = true;
   bool snap_vertex = true;
   bool snap_ortho = true;
+  bool snap_guides = true;
   float grid_size = 8.0f;
 
   /* Contextual tool options */
@@ -76,6 +77,7 @@ struct EdApp {
 
   bool stair_vertical = true;
   int stair_steps = 12;
+  float stair_step_size = 0.0f;
   int stair_fade_dir = 1;
   bool stair_rail_l = false;
   bool stair_rail_r = false;
@@ -104,6 +106,7 @@ struct EdApp {
   int new_room_color = 0;
   bool new_room_auto_walls = true;
   bool new_room_outline_only = false;
+  bool new_room_auto_union = false;
 
   /* UI state */
   int right_tab = 0; /* 0=Inspector, 1=Outliner */
@@ -129,6 +132,14 @@ struct EdApp {
   bool canvas_hovered = false;
   int snap_kind = 0; /* 0=none, 1=grid, 2=vertex, 3=wall */
   Vec2 snap_pos;
+
+  /* Smart alignment guides */
+  bool guide_x_active = false;
+  float guide_x = 0.0f;
+  Vec2 guide_x_ref;
+  bool guide_y_active = false;
+  float guide_y = 0.0f;
+  Vec2 guide_y_ref;
 
   /* Composite/ghost drafts */
   std::vector<Vec2> draft_pts;

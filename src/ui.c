@@ -2058,20 +2058,58 @@ static void draw_custom_stairs(const Game *g, const MapView *m) {
     if (y1 < y0) { float t = y0; y0 = y1; y1 = t; }
     int steps = s->lines > 0 ? s->lines : 12;
     float th = ir_clampf(0.69f * m->z, 1.0f, 3.2f);
-    for (int k = 0; k < steps; k++) {
-      float along = ((float)k + 0.5f) / (float)steps;
-      float fade;
-      if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
-      else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
-      else fade = 0.72f - along * 0.34f;
-      fade = ir_clampf(fade, 0.10f, 1.0f);
-      IrColor c = ir_hex(0x5c5c53, fade * a);
-      if (s->vertical_run) {
-        float y = y0 + along * (y1 - y0);
-        r_line(x0, y, x1, y, th, c);
-      } else {
-        float x = x0 + along * (x1 - x0);
-        r_line(x, y0, x, y1, th, c);
+    if (s->step_size > 0.05f) {
+      float span = s->vertical_run ? fabsf(s->y1 - s->y0)
+                                   : fabsf(s->x1 - s->x0);
+      int drawn = 0;
+      if (span > 1e-5f) {
+        for (int k = 0; k < 256; k++) {
+          float pos = ((float)k + 0.5f) * s->step_size;
+          if (pos >= span) break;
+          float along = pos / span;
+          float fade;
+          if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
+          else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
+          else fade = 0.72f - along * 0.34f;
+          fade = ir_clampf(fade, 0.10f, 1.0f);
+          IrColor c = ir_hex(0x5c5c53, fade * a);
+          if (s->vertical_run) {
+            float y = y0 + along * (y1 - y0);
+            r_line(x0, y, x1, y, th, c);
+          } else {
+            float x = x0 + along * (x1 - x0);
+            r_line(x, y0, x, y1, th, c);
+          }
+          drawn++;
+        }
+      }
+      if (drawn == 0) {
+        float fade = 0.72f - 0.5f * 0.34f;
+        IrColor c = ir_hex(0x5c5c53, fade * a);
+        if (s->vertical_run) {
+          float y = (y0 + y1) * 0.5f;
+          r_line(x0, y, x1, y, th, c);
+        } else {
+          float x = (x0 + x1) * 0.5f;
+          r_line(x, y0, x, y1, th, c);
+        }
+      }
+    } else {
+      for (int k = 0; k < steps; k++) {
+        float along = ((float)k + 0.5f) / (float)steps;
+        float fade;
+        if (s->fade_dir > 0) fade = 1.0f - along * 0.88f;
+        else if (s->fade_dir < 0) fade = 0.12f + along * 0.88f;
+        else fade = 0.72f - along * 0.34f;
+        fade = ir_clampf(fade, 0.10f, 1.0f);
+        IrColor c = ir_hex(0x5c5c53, fade * a);
+        if (s->vertical_run) {
+          float y = y0 + along * (y1 - y0);
+          r_line(x0, y, x1, y, th, c);
+        } else {
+          float x = x0 + along * (x1 - x0);
+          r_line(x, y0, x, y1, th, c);
+        }
       }
     }
   }

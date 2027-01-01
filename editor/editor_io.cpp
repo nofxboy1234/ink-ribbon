@@ -260,6 +260,7 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_num(f, "y1", o.y1, 3, true);
     jw_kv_bool(f, "vertical_run", o.vertical_run, 3, true);
     jw_kv_int(f, "step_count", o.step_count, 3, true);
+    jw_kv_num(f, "step_size", o.step_size, 3, true);
     jw_kv_int(f, "fade_dir", o.fade_dir, 3, true);
     jw_kv_bool(f, "rail_l", o.rail_l, 3, true);
     jw_kv_bool(f, "rail_r", o.rail_r, 3, true);
@@ -850,6 +851,7 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.y1 = (float)j_num(&v, "y1", 0.0);
         o.vertical_run = j_bool(&v, "vertical_run", true);
         o.step_count = j_int(&v, "step_count", 12);
+        o.step_size = (float)j_num(&v, "step_size", 0.0);
         o.fade_dir = j_int(&v, "fade_dir", 1);
         o.rail_l = j_bool(&v, "rail_l", false);
         o.rail_r = j_bool(&v, "rail_r", false);
@@ -2081,7 +2083,7 @@ bool ed_export_c_header(const EdProject &proj, const char *path) {
   fputs("typedef struct EdxStair {\n"
         "  unsigned uid;\n"
         "  int floor;\n"
-        "  float x0, y0, x1, y1, dest_x, dest_y;\n"
+        "  float x0, y0, x1, y1, dest_x, dest_y, step_size;\n"
         "  int target_floor, trans_dir, has_transition, step_count, fade_dir;\n"
         "} EdxStair;\n\n", f);
   fputs("typedef struct EdxPortal {\n"
@@ -2184,14 +2186,14 @@ bool ed_export_c_header(const EdProject &proj, const char *path) {
 
   fputs("static const EdxStair g_edx_stairs[] = {\n", f);
   if (proj.stairs.empty()) {
-    fputs("  { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }\n", f);
+    fputs("  { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }\n", f);
   } else {
     for (size_t i = 0; i < proj.stairs.size(); i++) {
       const EdStair &o = proj.stairs[i];
-      fprintf(f, "  { %u, %d, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %d, %d, %d, %d, %d }%s\n",
+      fprintf(f, "  { %u, %d, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %d, %d, %d, %d, %d }%s\n",
               (unsigned)o.uid, o.floor,
               (double)o.x0, (double)o.y0, (double)o.x1, (double)o.y1,
-              (double)o.dest_x, (double)o.dest_y,
+              (double)o.dest_x, (double)o.dest_y, (double)o.step_size,
               o.target_floor, o.trans_dir, o.has_transition ? 1 : 0,
               o.step_count, o.fade_dir,
               i + 1 < proj.stairs.size() ? "," : "");
