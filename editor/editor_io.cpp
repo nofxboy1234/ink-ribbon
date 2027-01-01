@@ -771,6 +771,8 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.ref_x = (float)j_num(&v, "ref_x", 0.0);
         o.ref_y = (float)j_num(&v, "ref_y", 0.0);
         o.ref_scale = (float)j_num(&v, "ref_scale", 1.0);
+        if (o.world_scale <= 0.01f) o.world_scale = ed_area_scale(o.area);
+        if (o.ref_scale <= 0.01f) o.ref_scale = 1.0f;
         staged.floors.push_back(o);
       }
     }
@@ -788,6 +790,7 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.label_x = (float)j_num(&v, "label_x", 0.0);
         o.label_y = (float)j_num(&v, "label_y", 0.0);
         o.label_size = (float)j_num(&v, "label_size", 0.0);
+        if (o.label_size <= 0.5f) o.label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
         o.initially_revealed = j_bool(&v, "initially_revealed", true);
         o.outline_only = j_bool(&v, "outline_only", false);
         o.color_mode = j_int(&v, "color_mode", 0);
@@ -853,13 +856,19 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.x = (float)j_num(&v, "x", 0.0);
         o.y = (float)j_num(&v, "y", 0.0);
         o.horizontal = j_bool(&v, "horizontal", true);
-        o.width = (float)j_num(&v, "width", 23.0);
-        o.thickness = (float)j_num(&v, "thickness", 8.0);
+        o.width = (float)j_num(&v, "width", ED_DEFAULT_DOOR_WIDTH);
+        o.thickness = (float)j_num(&v, "thickness", ED_DEFAULT_DOOR_THICKNESS);
         o.init_state = j_int(&v, "init_state", 0);
         o.mark = j_int(&v, "mark", 0);
-        o.reveal_radius = (float)j_num(&v, "reveal_radius", 50.0);
+        o.reveal_radius = (float)j_num(&v, "reveal_radius",
+                                       ED_DEFAULT_DOOR_REVEAL_R);
         o.auto_unlock = j_bool(&v, "auto_unlock", false);
         o.required_item = j_int(&v, "required_item", ITEM_NONE);
+        if (o.width <= 0.5f) o.width = ED_DEFAULT_DOOR_WIDTH;
+        if (o.thickness <= 0.5f) o.thickness = ED_DEFAULT_DOOR_THICKNESS;
+        if (o.reveal_radius <= 0.5f) {
+          o.reveal_radius = ED_DEFAULT_DOOR_REVEAL_R;
+        }
         staged.doors.push_back(std::move(o));
       }
     }
@@ -908,6 +917,7 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.keep_pos = j_bool(&v, "keep_pos", true);
         o.dest_x = (float)j_num(&v, "dest_x", 0.0);
         o.dest_y = (float)j_num(&v, "dest_y", 0.0);
+        ed_stair_normalize_step_size(o);
         staged.stairs.push_back(std::move(o));
       }
     }
@@ -924,8 +934,14 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.label = j_str(&v, "label", "");
         o.x = (float)j_num(&v, "x", 0.0);
         o.y = (float)j_num(&v, "y", 0.0);
-        o.w = (float)j_num(&v, "w", 78.0);
-        o.h = (float)j_num(&v, "h", 70.0);
+        float default_w = o.kind == 1 ? ED_DEFAULT_ELEVATOR_W
+                                      : ED_DEFAULT_PORTAL_W;
+        float default_h = o.kind == 1 ? ED_DEFAULT_ELEVATOR_H
+                                      : ED_DEFAULT_PORTAL_H;
+        o.w = (float)j_num(&v, "w", default_w);
+        o.h = (float)j_num(&v, "h", default_h);
+        if (o.w <= 0.5f) o.w = default_w;
+        if (o.h <= 0.5f) o.h = default_h;
         o.dest_floor = j_int(&v, "dest_floor", 0);
         o.dest_x = (float)j_num(&v, "dest_x", 0.0);
         o.dest_y = (float)j_num(&v, "dest_y", 0.0);
@@ -962,8 +978,10 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.name = j_str(&v, "name", "Locker");
         o.x = (float)j_num(&v, "x", 0.0);
         o.y = (float)j_num(&v, "y", 0.0);
-        o.w = (float)j_num(&v, "w", 18.0);
-        o.h = (float)j_num(&v, "h", 18.0);
+        o.w = (float)j_num(&v, "w", ED_DEFAULT_CONTAINER_W);
+        o.h = (float)j_num(&v, "h", ED_DEFAULT_CONTAINER_H);
+        if (o.w <= 0.5f) o.w = ED_DEFAULT_CONTAINER_W;
+        if (o.h <= 0.5f) o.h = ED_DEFAULT_CONTAINER_H;
         o.required_item = j_int(&v, "required_item", ITEM_NONE);
         o.initially_open = j_bool(&v, "initially_open", false);
         staged.containers.push_back(std::move(o));
@@ -1489,6 +1507,11 @@ void ed_import_game_world(EdProject &proj) {
           er.label_x = label_px.x;
           er.label_y = label_px.y;
         }
+        er.label_size = r.label_size > 0.5f ? r.label_size
+                                            : ED_DEFAULT_ROOM_LABEL_SIZE;
+        if (er.label_size <= 0.5f) {
+          er.label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
+        }
         er.initially_revealed = r.initially_revealed;
         er.outline_only = r.outline_only;
         /* Imported rooms default to completed blue like the reference maps;
@@ -1527,11 +1550,15 @@ void ed_import_game_world(EdProject &proj) {
     ed.y = p.y;
     ed.horizontal = d.horizontal;
     ed.width = d.width * scale_of(ed.floor);
-    if (ed.width < 6.0f) ed.width = 23.0f;
-    ed.thickness = 8.0f;
+    if (ed.width <= 0.5f) ed.width = ED_DEFAULT_DOOR_WIDTH;
+    ed.thickness = ED_DEFAULT_DOOR_THICKNESS;
+    if (ed.thickness <= 0.5f) ed.thickness = ED_DEFAULT_DOOR_THICKNESS;
     ed.init_state = (int)d.state;
     ed.mark = (int)d.mark;
     ed.reveal_radius = d.reveal_radius * scale_of(ed.floor);
+    if (ed.reveal_radius <= 0.5f) {
+      ed.reveal_radius = ED_DEFAULT_DOOR_REVEAL_R;
+    }
     ed.auto_unlock = d.auto_unlock;
     ed.required_item = (int)d.required_item;
     proj.doors.push_back(std::move(ed));
@@ -1572,6 +1599,11 @@ void ed_import_game_world(EdProject &proj) {
     es.y1 = std::max(p0.y, p1.y);
     es.vertical_run = s.vertical_run;
     es.step_count = s.lines > 0 ? s.lines : 12;
+    if (s.step_size > 0.05f) {
+      es.step_size = s.step_size * scale_of(es.floor);
+    } else {
+      es.step_size = 0.0f;
+    }
     es.fade_dir = s.fade_dir;
     if (s.handrail) {
       if (es.vertical_run) {
@@ -1616,6 +1648,7 @@ void ed_import_game_world(EdProject &proj) {
       es.dest_x = dp.x;
       es.dest_y = dp.y;
     }
+    ed_stair_normalize_step_size(es);
     proj.stairs.push_back(std::move(es));
   }
 
@@ -1633,11 +1666,19 @@ void ed_import_game_world(EdProject &proj) {
     ep.x = pos.x;
     ep.y = pos.y;
     if (ep.kind == PORTAL_ELEVATOR) {
-      ep.w = 78.0f;
-      ep.h = 70.0f;
+      ep.w = ED_DEFAULT_ELEVATOR_W;
+      ep.h = ED_DEFAULT_ELEVATOR_H;
     } else {
-      ep.w = 24.0f;
-      ep.h = 24.0f;
+      ep.w = ED_DEFAULT_PORTAL_W;
+      ep.h = ED_DEFAULT_PORTAL_H;
+    }
+    if (ep.w <= 0.5f) {
+      ep.w = ep.kind == PORTAL_ELEVATOR ? ED_DEFAULT_ELEVATOR_W
+                                        : ED_DEFAULT_PORTAL_W;
+    }
+    if (ep.h <= 0.5f) {
+      ep.h = ep.kind == PORTAL_ELEVATOR ? ED_DEFAULT_ELEVATOR_H
+                                        : ED_DEFAULT_PORTAL_H;
     }
     ep.dest_floor = (int)p.dest_floor;
     Vec2 dp = to4k(ep.dest_floor, p.dest_x, p.dest_y);
@@ -1677,8 +1718,8 @@ void ed_import_game_world(EdProject &proj) {
     ec.y = (p0.y + p1.y) * 0.5f;
     ec.w = std::fabs(p1.x - p0.x);
     ec.h = std::fabs(p1.y - p0.y);
-    if (ec.w < 4.0f) ec.w = 18.0f;
-    if (ec.h < 4.0f) ec.h = 18.0f;
+    if (ec.w <= 0.5f) ec.w = ED_DEFAULT_CONTAINER_W;
+    if (ec.h <= 0.5f) ec.h = ED_DEFAULT_CONTAINER_H;
     ec.required_item = (int)c.required_item;
     ec.initially_open = c.opened;
     proj.containers.push_back(std::move(ec));

@@ -1456,7 +1456,9 @@ static void commit_room_poly(EdApp &app) {
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
-  r.label_size = app.new_room_label_size;
+  r.label_size = app.new_room_label_size > 0.5f
+                     ? app.new_room_label_size
+                     : ED_DEFAULT_ROOM_LABEL_SIZE;
   r.poly = app.draft_pts;
   r.poly_curves = app.draft_curves;
   r.poly_curves.resize(r.poly.size());
@@ -1783,7 +1785,9 @@ static void create_room_rect(EdApp &app, Vec2 a, Vec2 b) {
   r.outline_only = app.new_room_outline_only;
   r.color_mode = app.new_room_color;
   r.auto_walls = app.new_room_auto_walls;
-  r.label_size = app.new_room_label_size;
+  r.label_size = app.new_room_label_size > 0.5f
+                     ? app.new_room_label_size
+                     : ED_DEFAULT_ROOM_LABEL_SIZE;
   r.poly = { Vec2{ x0, y0 }, Vec2{ x1, y0 }, Vec2{ x1, y1 }, Vec2{ x0, y1 } };
   uint32_t nu = r.uid;
   app.proj.rooms.push_back(std::move(r));
@@ -1801,11 +1805,9 @@ static void create_stair_rect(EdApp &app, Vec2 a, Vec2 b) {
   s.x0 = x0; s.y0 = y0; s.x1 = x1; s.y1 = y1;
   s.vertical_run = app.stair_vertical;
   s.step_size = app.stair_step_size;
-  if (s.step_size > 0.5f) {
-    ed_stair_update_step_count_from_size(s);
-  } else {
-    s.step_count = app.stair_steps;
-  }
+  if (s.step_size < 1.0f) s.step_size = ED_DEFAULT_STAIR_STEP_SIZE;
+  ed_stair_update_step_count_from_size(s);
+  s.step_count = ed_stair_tread_count(s);
   s.fade_dir = app.stair_fade_dir;
   s.rail_l = app.stair_rail_l;
   s.rail_r = app.stair_rail_r;
@@ -2382,7 +2384,12 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
           e.kind = app.container_kind;
           e.name = container_kind_name(app.container_kind);
           e.x = p.x; e.y = p.y;
-          e.w = 18.0f; e.h = 18.0f;
+          e.w = app.container_w;
+          e.h = app.container_h;
+          if (e.w <= 0.5f) e.w = ED_DEFAULT_CONTAINER_W;
+          if (e.h <= 0.5f) e.h = ED_DEFAULT_CONTAINER_H;
+          e.required_item = app.container_required_item;
+          e.initially_open = app.container_initially_open;
           nu = e.uid;
           app.proj.containers.push_back(std::move(e));
         } else if (app.tool == TOOL_PUZZLE) {
@@ -2403,8 +2410,16 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
           e.kind = app.portal_kind;
           e.label = portal_kind_name(app.portal_kind);
           e.x = p.x; e.y = p.y;
-          e.w = e.kind == 1 ? 78.0f : 24.0f;
-          e.h = e.kind == 1 ? 70.0f : 24.0f;
+          e.w = app.portal_w;
+          e.h = app.portal_h;
+          if (e.w <= 0.5f) {
+            e.w = e.kind == 1 ? ED_DEFAULT_ELEVATOR_W
+                              : ED_DEFAULT_PORTAL_W;
+          }
+          if (e.h <= 0.5f) {
+            e.h = e.kind == 1 ? ED_DEFAULT_ELEVATOR_H
+                              : ED_DEFAULT_PORTAL_H;
+          }
           e.dest_floor = app.cur_floor;
           e.dest_x = p.x; e.dest_y = p.y;
           e.lock_flag = app.portal_lock_flag;
@@ -2491,15 +2506,20 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
 static bool stair_step_size_ui(const char *id, float *step_size) {
   bool changed = false;
   ImGui::PushID(id);
-  if (ImGui::DragFloat("Step size (px)", step_size, 0.25f, 0.0f, 64.0f,
-                       "%.1f")) {
+  if (ImGui::DragFloat("Step size (px)", step_size, 0.25f, 1.0f, 64.0f,
+                       "%.1f px")) {
+    if (*step_size < 1.0f) *step_size = 1.0f;
     changed = true;
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("0 = use Step count; >0 = exact tread spacing in 4K px");
+    ImGui::SetTooltip("Tread spacing in 4K px (Capcom default: 7.0 px)");
   }
-  static const float kPresets[5] = { 0.0f, 6.0f, 8.0f, 10.0f, 12.0f };
-  static const char *kLabels[5] = { "Auto", "6", "8", "10", "12" };
+  static const float kPresets[5] = {
+    ED_DEFAULT_STAIR_STEP_SIZE, 6.0f, 8.0f, 10.0f, 12.0f
+  };
+  static const char *kLabels[5] = {
+    "Default (7)", "6", "8", "10", "12"
+  };
   for (int i = 0; i < 5; i++) {
     if (i > 0) ImGui::SameLine(0.0f, 3.0f);
     if (ImGui::SmallButton(kLabels[i])) {
@@ -2514,13 +2534,16 @@ static bool stair_step_size_ui(const char *id, float *step_size) {
 static bool room_label_size_ui(const char *id, float *label_size) {
   bool changed = false;
   ImGui::PushID(id);
-  if (ImGui::DragFloat("Label size", label_size, 0.5f, 0.0f, 64.0f,
-                       *label_size <= 0.5f ? "Auto (15)" : "%.1f px")) {
+  if (ImGui::DragFloat("Label size", label_size, 0.5f, 6.0f, 64.0f,
+                       "%.1f px")) {
+    if (*label_size < 6.0f) *label_size = 6.0f;
     changed = true;
   }
-  static const float kPresets[5] = { 0.0f, 12.0f, 15.0f, 20.0f, 26.0f };
-  static const char *kLabels[5] = { "Auto", "12", "15", "20", "26" };
-  for (int i = 0; i < 5; i++) {
+  static const float kPresets[4] = {
+    ED_DEFAULT_ROOM_LABEL_SIZE, 12.0f, 20.0f, 26.0f
+  };
+  static const char *kLabels[4] = { "Default (15)", "12", "20", "26" };
+  for (int i = 0; i < 4; i++) {
     if (i > 0) ImGui::SameLine(0.0f, 3.0f);
     if (ImGui::SmallButton(kLabels[i])) {
       *label_size = kPresets[i];
@@ -2738,6 +2761,16 @@ static void ui_tool_options(EdApp &app) {
                                       "Car Trunk", "Bag", "Basket" };
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Kind", &app.container_kind, kinds, 6);
+      if (ImGui::DragFloat("W", &app.container_w, 0.5f, 4.0f, 400.0f,
+                           "%.1f px")) {
+        if (app.container_w < 4.0f) app.container_w = 4.0f;
+      }
+      if (ImGui::DragFloat("H", &app.container_h, 0.5f, 4.0f, 400.0f,
+                           "%.1f px")) {
+        if (app.container_h < 4.0f) app.container_h = 4.0f;
+      }
+      item_combo("Required item", &app.container_required_item, true);
+      ImGui::Checkbox("Initially open", &app.container_initially_open);
       ImGui::TextWrapped("%s", tool_hint(TOOL_CONTAINER));
       break;
     }
@@ -2757,7 +2790,23 @@ static void ui_tool_options(EdApp &app) {
       static const char *kinds[3] = { "Ladder", "Elevator", "Secret Passage" };
       static const char *locks[3] = { "Open", "Goddess Statue", "Elevator Power" };
       ImGui::SetNextItemWidth(-1.0f);
-      ImGui::Combo("Kind", &app.portal_kind, kinds, 3);
+      if (ImGui::Combo("Kind", &app.portal_kind, kinds, 3)) {
+        if (app.portal_kind == 1) {
+          app.portal_w = ED_DEFAULT_ELEVATOR_W;
+          app.portal_h = ED_DEFAULT_ELEVATOR_H;
+        } else {
+          app.portal_w = ED_DEFAULT_PORTAL_W;
+          app.portal_h = ED_DEFAULT_PORTAL_H;
+        }
+      }
+      if (ImGui::DragFloat("W", &app.portal_w, 0.5f, 4.0f, 1000.0f,
+                           "%.1f px")) {
+        if (app.portal_w < 4.0f) app.portal_w = 4.0f;
+      }
+      if (ImGui::DragFloat("H", &app.portal_h, 0.5f, 4.0f, 1000.0f,
+                           "%.1f px")) {
+        if (app.portal_h < 4.0f) app.portal_h = 4.0f;
+      }
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Lock flag", &app.portal_lock_flag, locks, 3);
       ImGui::TextWrapped("%s", tool_hint(TOOL_PORTAL));
@@ -3051,13 +3100,32 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
   } else if (kind == OBJ_STAIR) {
     EdStair *o = find_uid(app.proj.stairs, uid);
     if (!o) return;
+    auto update_stair_span = [&]() {
+      if (!o->is_landing) {
+        ed_stair_normalize_step_size(*o);
+        if (o->step_size < 1.0f) o->step_size = ED_DEFAULT_STAIR_STEP_SIZE;
+        ed_stair_update_step_count_from_size(*o);
+      }
+    };
     ImGui::SeparatorText("Stair");
     if (input_string("Name", o->name)) app.editing_inspector = true;
     if (floor_combo("Floor", &o->floor, app.proj)) app.editing_inspector = true;
-    if (ImGui::DragFloat("X0", &o->x0, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("X1", &o->x1, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) app.editing_inspector = true;
+    if (ImGui::DragFloat("X0", &o->x0, 1.0f)) {
+      update_stair_span();
+      app.editing_inspector = true;
+    }
+    if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) {
+      update_stair_span();
+      app.editing_inspector = true;
+    }
+    if (ImGui::DragFloat("X1", &o->x1, 1.0f)) {
+      update_stair_span();
+      app.editing_inspector = true;
+    }
+    if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) {
+      update_stair_span();
+      app.editing_inspector = true;
+    }
     if (ImGui::Checkbox("Is Landing", &o->is_landing)) app.editing_inspector = true;
     if (!o->is_landing) {
       if (ImGui::Checkbox("Vertical run", &o->vertical_run)) {

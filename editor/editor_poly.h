@@ -719,6 +719,13 @@ static inline bool ed_project_add_stair_procedural(
     EdProject &proj, const EdStair &new_stair, bool auto_join,
     std::vector<uint32_t> *out_created_uids = nullptr) {
   EdStair ns = ed_stair_normalized(new_stair);
+  ed_stair_normalize_step_size(ns);
+  if (ns.step_size < 1.0f) ns.step_size = ED_DEFAULT_STAIR_STEP_SIZE;
+  if (!ns.is_landing) ed_stair_update_step_count_from_size(ns);
+  if (ns.has_transition && ns.dest_x == 0.0f && ns.dest_y == 0.0f) {
+    ns.dest_x = (ns.x0 + ns.x1) * 0.5f;
+    ns.dest_y = (ns.y0 + ns.y1) * 0.5f;
+  }
   proj.push_undo();
   if (out_created_uids) out_created_uids->clear();
   auto note_created = [&](uint32_t uid) {
@@ -886,6 +893,7 @@ static inline bool ed_project_add_stair_procedural(
     landing.rail_b = !has_bot_V;
     landing.dest_x = (ix0 + ix1) * 0.5f;
     landing.dest_y = (iy0 + iy1) * 0.5f;
+    landing.step_size = ED_DEFAULT_STAIR_STEP_SIZE;
     landing.uid = proj.alloc_uid();
 
     std::vector<EdStair> existing_stubs;

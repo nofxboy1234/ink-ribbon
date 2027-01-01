@@ -879,7 +879,11 @@ static int parse_rooms(Ctx *c, const JVal *root) {
     float sc = floor_scale_of(w, fl);
     r->label_x = (lx - kPxOx) / sc;
     r->label_y = (ly - kPxOy) / sc;
-    r->label_size = (float)jv_num(v, "label_size", 0.0);
+    float lsize = (float)jv_num(v, "label_size", 15.0);
+    if (lsize <= 0.5f) {
+      lsize = 15.0f;
+    }
+    r->label_size = lsize;
     r->floor = (FloorId)fl;
     r->initially_revealed = jv_bool(v, "initially_revealed", true);
     r->outline_only = jv_bool(v, "outline_only", false);
@@ -1031,13 +1035,13 @@ static void parse_doors(Ctx *c, const JVal *root) {
     d->x = (px - kPxOx) / sc;
     d->y = (py - kPxOy) / sc;
     d->horizontal = jv_bool(v, "horizontal", true);
-    float wpx = (float)jv_num(v, "width", 24.0);
-    if (wpx <= 0.1f) {
-      wpx = 24.0f;
+    float wpx = (float)jv_num(v, "width", 23.0);
+    if (wpx <= 0.5f) {
+      wpx = 23.0f;
     }
     d->width = wpx / sc;
     float thpx = (float)jv_num(v, "thickness", 8.0);
-    if (thpx <= 0.1f) {
+    if (thpx <= 0.5f) {
       thpx = 8.0f;
     }
     d->thickness = thpx / sc;
@@ -1050,6 +1054,9 @@ static void parse_doors(Ctx *c, const JVal *root) {
     if (mk > 9) mk = 9;
     d->mark = (DoorMark)mk;
     float rr = (float)jv_num(v, "reveal_radius", 50.0);
+    if (rr <= 0.5f) {
+      rr = 50.0f;
+    }
     d->reveal_radius = rr / sc;
     d->auto_unlock = jv_bool(v, "auto_unlock", false);
     int req = jv_int(v, "required_item", ITEM_NONE);
@@ -1153,7 +1160,18 @@ static void parse_stairs(Ctx *c, const JVal *root) {
     s->lines = jv_int(v, "step_count", 12);
     if (s->lines <= 0) s->lines = 12;
     if (s->lines > 128) s->lines = 128;
-    s->step_size = (float)jv_num(v, "step_size", 0.0) / sc;
+    float step_px = (float)jv_num(v, "step_size", 0.0);
+    if (step_px <= 0.5f) {
+      float span_px = s->vertical_run ? fabsf(y1 - y0) : fabsf(x1 - x0);
+      if (span_px > 0.5f && s->lines > 0) {
+        step_px = span_px / (float)s->lines;
+        if (step_px < 2.0f) step_px = 2.0f;
+        if (step_px > 64.0f) step_px = 64.0f;
+      } else {
+        step_px = 7.0f;
+      }
+    }
+    s->step_size = step_px / sc;
     s->fade_dir = jv_int(v, "fade_dir", 1);
     s->rail_l = jv_bool(v, "rail_l", false);
     s->rail_r = jv_bool(v, "rail_r", false);
@@ -1261,10 +1279,12 @@ static void parse_portals(Ctx *c, const JVal *root) {
     float py = (float)jv_num(v, "y", 0.0);
     pt->x = (px - kPxOx) / sc;
     pt->y = (py - kPxOy) / sc;
-    float wpx = (float)jv_num(v, "w", 78.0);
-    float hpx = (float)jv_num(v, "h", 70.0);
-    if (wpx <= 0.1f) wpx = 24.0f;
-    if (hpx <= 0.1f) hpx = 24.0f;
+    float def_wpx = kind == PORTAL_ELEVATOR ? 78.0f : 40.0f;
+    float def_hpx = kind == PORTAL_ELEVATOR ? 70.0f : 40.0f;
+    float wpx = (float)jv_num(v, "w", def_wpx);
+    float hpx = (float)jv_num(v, "h", def_hpx);
+    if (wpx <= 0.5f) wpx = def_wpx;
+    if (hpx <= 0.5f) hpx = def_hpx;
     pt->w = wpx / sc;
     pt->h = hpx / sc;
     int dest_raw = jv_int(v, "dest_floor", fl);

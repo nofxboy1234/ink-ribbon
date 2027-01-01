@@ -11,6 +11,18 @@ extern "C" {
 #include "world.h"
 }
 
+static constexpr float ED_DEFAULT_STAIR_STEP_SIZE = 7.0f; /* Measured Capcom 4K tread spacing */
+static constexpr float ED_DEFAULT_ROOM_LABEL_SIZE = 15.0f;
+static constexpr float ED_DEFAULT_DOOR_WIDTH      = 23.0f; /* Measured Capcom 4K single door */
+static constexpr float ED_DEFAULT_DOOR_THICKNESS  = 8.0f;  /* Measured Capcom 4K door bar */
+static constexpr float ED_DEFAULT_DOOR_REVEAL_R   = 50.0f;
+static constexpr float ED_DEFAULT_CONTAINER_W     = 18.0f;
+static constexpr float ED_DEFAULT_CONTAINER_H     = 18.0f;
+static constexpr float ED_DEFAULT_ELEVATOR_W      = 78.0f;
+static constexpr float ED_DEFAULT_ELEVATOR_H      = 70.0f;
+static constexpr float ED_DEFAULT_PORTAL_W        = 40.0f;
+static constexpr float ED_DEFAULT_PORTAL_H        = 40.0f;
+
 /* ------------------------------------------------------------------ */
 /* Editor coordinate helpers                                           */
 /* ------------------------------------------------------------------ */
@@ -123,7 +135,7 @@ struct EdRoom {
   std::string label;
   float label_x = 0.0f;
   float label_y = 0.0f;
-  float label_size = 0.0f;
+  float label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
   bool initially_revealed = true;
   bool outline_only = false;
   int color_mode = 0; /* 0=Auto, 1=Blue Completed, 2=Red Searching */
@@ -153,11 +165,11 @@ struct EdDoor {
   float x = 0.0f;
   float y = 0.0f;
   bool horizontal = true;
-  float width = 23.0f;
-  float thickness = 8.0f;
+  float width = ED_DEFAULT_DOOR_WIDTH;
+  float thickness = ED_DEFAULT_DOOR_THICKNESS;
   int init_state = 0; /* 0=White Unknown, 1=Red Locked, 2=Blue Unlocked */
   int mark = 0;       /* DoorMark 0..9 */
-  float reveal_radius = 50.0f;
+  float reveal_radius = ED_DEFAULT_DOOR_REVEAL_R;
   bool auto_unlock = false;
   int required_item = ITEM_NONE;
 };
@@ -181,7 +193,7 @@ struct EdStair {
   float y1 = 0.0f;
   bool vertical_run = true;
   int step_count = 12;
-  float step_size = 0.0f;
+  float step_size = ED_DEFAULT_STAIR_STEP_SIZE;
   int fade_dir = 1;
   bool rail_l = false;
   bool rail_r = false;
@@ -195,6 +207,20 @@ struct EdStair {
   float dest_x = 0.0f;
   float dest_y = 0.0f;
 };
+
+static inline void ed_stair_normalize_step_size(EdStair &s) {
+  if (s.step_size <= 0.5f) {
+    float span = s.vertical_run ? std::fabs(s.y1 - s.y0) : std::fabs(s.x1 - s.x0);
+    if (span > 0.5f && s.step_count > 0) {
+      float computed = span / (float)s.step_count;
+      if (computed < 2.0f) computed = 2.0f;
+      if (computed > 64.0f) computed = 64.0f;
+      s.step_size = computed;
+    } else {
+      s.step_size = ED_DEFAULT_STAIR_STEP_SIZE;
+    }
+  }
+}
 
 static inline int ed_stair_tread_count(const EdStair &s) {
   float span = s.vertical_run ? std::fabs(s.y1 - s.y0) : std::fabs(s.x1 - s.x0);
@@ -250,8 +276,8 @@ struct EdPortal {
   std::string label;
   float x = 0.0f;
   float y = 0.0f;
-  float w = 78.0f;
-  float h = 70.0f;
+  float w = ED_DEFAULT_PORTAL_W;
+  float h = ED_DEFAULT_PORTAL_H;
   int dest_floor = 0;
   float dest_x = 0.0f;
   float dest_y = 0.0f;
@@ -274,8 +300,8 @@ struct EdContainer {
   std::string name;
   float x = 0.0f;
   float y = 0.0f;
-  float w = 18.0f;
-  float h = 18.0f;
+  float w = ED_DEFAULT_CONTAINER_W;
+  float h = ED_DEFAULT_CONTAINER_H;
   int required_item = ITEM_NONE;
   bool initially_open = false;
 };

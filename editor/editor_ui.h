@@ -72,15 +72,15 @@ struct EdApp {
 
   int door_init_state = 0;
   int door_mark = 0;
-  float door_width = 23.0f;
-  float door_thickness = 8.0f;
-  float door_reveal_radius = 50.0f;
+  float door_width = ED_DEFAULT_DOOR_WIDTH;
+  float door_thickness = ED_DEFAULT_DOOR_THICKNESS;
+  float door_reveal_radius = ED_DEFAULT_DOOR_REVEAL_R;
   bool door_auto_unlock = false;
   int door_required_item = ITEM_NONE;
 
   bool stair_vertical = true;
   int stair_steps = 12;
-  float stair_step_size = 0.0f;
+  float stair_step_size = ED_DEFAULT_STAIR_STEP_SIZE;
   int stair_fade_dir = 1;
   bool stair_rail_l = true;
   bool stair_rail_r = true;
@@ -96,8 +96,14 @@ struct EdApp {
   int item_count = 1;
   char item_search[128] = { 0 };
   int container_kind = 0;
+  float container_w = ED_DEFAULT_CONTAINER_W;
+  float container_h = ED_DEFAULT_CONTAINER_H;
+  int container_required_item = ITEM_NONE;
+  bool container_initially_open = false;
   int puzzle_kind = 0;
   int portal_kind = 0;
+  float portal_w = ED_DEFAULT_PORTAL_W;
+  float portal_h = ED_DEFAULT_PORTAL_H;
   int portal_lock_flag = 0;
 
   int facility_sub = 0; /* 0=Item Box, 1=Typewriter, 2=File, 3=Window */
@@ -111,7 +117,7 @@ struct EdApp {
   bool new_room_auto_walls = true;
   bool new_room_outline_only = false;
   bool new_room_auto_union = false;
-  float new_room_label_size = 0.0f;
+  float new_room_label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
 
   /* UI state */
   int right_tab = 0; /* 0=Inspector, 1=Outliner */
