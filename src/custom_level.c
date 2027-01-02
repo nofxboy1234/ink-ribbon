@@ -1905,6 +1905,10 @@ static void rasterize_floor(Ctx *c, int fl) {
     if (wl->floor != fl) {
       continue;
     }
+    if (wl->kind == 4) {
+      /* Open boundary: room-only edge, draw nothing and block nothing. */
+      continue;
+    }
     if (wl->kind == 3) {
       CPt prev = { wl->x0, wl->y0 };
       for (int s = 1; s <= 32; s++) {

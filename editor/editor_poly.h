@@ -1077,7 +1077,12 @@ static inline bool build_wall_faces(const EdProject &proj, int floor,
     }
     std::vector<OutStep> steps;
     build_face_polygon(cyc, hsteps, steps);
-    if (steps.size() < 3) continue;
+    bool any_curve_step = false;
+    for (const auto &st : steps) {
+      if (st.curve) any_curve_step = true;
+    }
+    if (steps.size() < 2) continue;
+    if (steps.size() == 2 && !any_curve_step) continue;
     FaceBuild fb;
     fb.outer_area = cyc.area;
     fb.comp = cyc.comp;
@@ -1141,7 +1146,14 @@ static inline bool build_wall_faces(const EdProject &proj, int floor,
         }
       }
     }
-    if (fb.face.poly.size() < 3) continue;
+    if (fb.face.poly.size() < 2) continue;
+    if (fb.face.poly.size() == 2) {
+      bool any_curve = false;
+      for (const auto &c : fb.face.poly_curves) {
+        if (c.active) any_curve = true;
+      }
+      if (!any_curve) continue;
+    }
     fb.face.poly_curves.resize(fb.face.poly.size());
     builds.push_back(std::move(fb));
   }
@@ -1426,6 +1438,495 @@ static inline bool ed_sync_wall_rooms(
     return stats->created > 0 || stats->updated > 0 || stats->removed > 0;
   }
   return nf > 0 || !removed_uids.empty();
+}
+
+struct EdCloseOpenWallsResult {
+  int caps_added = 0;
+  int rooms_created = 0;
+  int rooms_updated = 0;
+  std::vector<uint32_t> cap_uids;
+  std::vector<uint32_t> created_room_uids;
+};
+
+namespace ed_close_open_detail {
+
+using namespace ed_poly_detail;
+
+static inline bool cap_near_pt(const Vec2 &a, const Vec2 &b) {
+  return std::fabs(a.x - b.x) <= 1e-3f && std::fabs(a.y - b.y) <= 1e-3f;
+}
+
+static inline bool cap_proper_cross(const Vec2 &a, const Vec2 &b,
+                                    const Vec2 &c, const Vec2 &d) {
+  double abx = (double)b.x - (double)a.x;
+  double aby = (double)b.y - (double)a.y;
+  double cdx = (double)d.x - (double)c.x;
+  double cdy = (double)d.y - (double)c.y;
+  double lab = std::sqrt(abx * abx + aby * aby);
+  double lcd = std::sqrt(cdx * cdx + cdy * cdy);
+  if (lab < 1e-9 || lcd < 1e-9) return false;
+  double den = abx * cdy - aby * cdx;
+  if (std::fabs(den) <= 1e-9 * lab * lcd) return false;
+  double acx = (double)c.x - (double)a.x;
+  double acy = (double)c.y - (double)a.y;
+  double t = (acx * cdy - acy * cdx) / den;
+  double u = (acx * aby - acy * abx) / den;
+  const double eps = 1e-5;
+  return t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps;
+}
+
+static inline bool cap_point_on_seg(const Vec2 &p, const Vec2 &a,
+                                    const Vec2 &b, double eps) {
+  return (double)point_seg_dist2(p, a, b) <= eps * eps;
+}
+
+static inline bool cap_collinear_overlap(const Vec2 &a, const Vec2 &b,
+                                         const Vec2 &c, const Vec2 &d) {
+  double abx = (double)b.x - (double)a.x;
+  double aby = (double)b.y - (double)a.y;
+  double cdx = (double)d.x - (double)c.x;
+  double cdy = (double)d.y - (double)c.y;
+  double lab = std::sqrt(abx * abx + aby * aby);
+  double lcd = std::sqrt(cdx * cdx + cdy * cdy);
+  if (lab < 1e-9 || lcd < 1e-9) return false;
+  const double line_eps = 0.1;
+  double dc = std::fabs(((double)c.x - (double)a.x) * aby -
+                        ((double)c.y - (double)a.y) * abx) / lab;
+  double dd = std::fabs(((double)d.x - (double)a.x) * aby -
+                        ((double)d.y - (double)a.y) * abx) / lab;
+  double da = std::fabs(((double)a.x - (double)c.x) * cdy -
+                        ((double)a.y - (double)c.y) * cdx) / lcd;
+  double db = std::fabs(((double)b.x - (double)c.x) * cdy -
+                        ((double)b.y - (double)c.y) * cdx) / lcd;
+  if (dc > line_eps || dd > line_eps || da > line_eps ||
+      db > line_eps) {
+    return false;
+  }
+  double t0 = ((double)c.x - (double)a.x) * abx / (lab * lab) +
+              ((double)c.y - (double)a.y) * aby / (lab * lab);
+  double t1 = ((double)d.x - (double)a.x) * abx / (lab * lab) +
+              ((double)d.y - (double)a.y) * aby / (lab * lab);
+  double tmin = std::min(t0, t1);
+  double tmax = std::max(t0, t1);
+  double lo = std::max(0.0, tmin);
+  double hi = std::min(1.0, tmax);
+  double overlap_len = (hi - lo) * lab;
+  return overlap_len > 0.05;
+}
+
+static inline bool cap_conflicts_wall_segment(
+    const Vec2 &a, const Vec2 &b, const Vec2 &p, const Vec2 &q) {
+  if (cap_proper_cross(a, b, p, q)) return true;
+  if (cap_collinear_overlap(a, b, p, q)) return true;
+  const double touch_eps = 1e-2;
+  bool near_ap = cap_near_pt(a, p);
+  bool near_aq = cap_near_pt(a, q);
+  bool near_bp = cap_near_pt(b, p);
+  bool near_bq = cap_near_pt(b, q);
+  if (cap_point_on_seg(a, p, q, touch_eps) && !near_ap && !near_aq) {
+    return true;
+  }
+  if (cap_point_on_seg(b, p, q, touch_eps) && !near_bp && !near_bq) {
+    return true;
+  }
+  if (cap_point_on_seg(p, a, b, touch_eps) && !near_ap && !near_bp) {
+    return true;
+  }
+  if (cap_point_on_seg(q, a, b, touch_eps) && !near_aq && !near_bq) {
+    return true;
+  }
+  return false;
+}
+
+static inline bool cap_segments_conflict(const Vec2 &a, const Vec2 &b,
+                                         const Vec2 &c, const Vec2 &d) {
+  if (cap_proper_cross(a, b, c, d)) return true;
+  if (cap_collinear_overlap(a, b, c, d)) return true;
+  const double touch_eps = 1e-2;
+  if (cap_point_on_seg(a, c, d, touch_eps)) return true;
+  if (cap_point_on_seg(b, c, d, touch_eps)) return true;
+  if (cap_point_on_seg(c, a, b, touch_eps)) return true;
+  if (cap_point_on_seg(d, a, b, touch_eps)) return true;
+  return false;
+}
+
+} /* namespace ed_close_open_detail */
+
+static inline bool ed_close_open_wall_shape(
+    EdProject &proj, int floor, const std::vector<uint32_t> &wall_uids,
+    const EdWallRoomDefaults &defaults,
+    EdCloseOpenWallsResult *out = nullptr) {
+  using namespace ed_poly_detail;
+  using namespace ed_wall_room_detail;
+  using namespace ed_close_open_detail;
+  EdCloseOpenWallsResult res;
+  if (out) *out = res;
+
+  /* Collect selected structural (non-decor) walls on this floor. */
+  std::vector<uint32_t> selected_uids;
+  for (uint32_t uid : wall_uids) {
+    if (uid == 0) continue;
+    if (std::find(selected_uids.begin(), selected_uids.end(), uid) !=
+        selected_uids.end()) {
+      continue;
+    }
+    const EdWall *found = nullptr;
+    for (const auto &w : proj.walls) {
+      if (w.uid == uid && w.floor == floor && w.kind != EWALL_DECOR) {
+        found = &w;
+        break;
+      }
+    }
+    if (found) selected_uids.push_back(uid);
+  }
+  if (selected_uids.empty()) {
+    if (out) *out = res;
+    return false;
+  }
+
+  /* Build the vertex graph of selected wall geometry. Arc walls are
+   * flattened into the same quadratic segments used by face detection. */
+  VTable vt;
+  struct RawWallSeg {
+    int u = 0;
+    int v = 0;
+  };
+  std::vector<RawWallSeg> raw;
+  auto add_raw = [&](const Vec2 &p0, const Vec2 &p1) {
+    int u = vt.get(p0, kWallRoomSnapTol);
+    int v = vt.get(p1, kWallRoomSnapTol);
+    if (u == v) return;
+    RawWallSeg s;
+    s.u = u;
+    s.v = v;
+    raw.push_back(s);
+  };
+  for (const auto &w : proj.walls) {
+    if (w.floor != floor || w.kind == EWALL_DECOR) continue;
+    if (std::find(selected_uids.begin(), selected_uids.end(), w.uid) ==
+        selected_uids.end()) {
+      continue;
+    }
+    Vec2 p0{ w.x0, w.y0 };
+    Vec2 p1{ w.x1, w.y1 };
+    if (w.kind == EWALL_ARC) {
+      Vec2 c{ w.cx, w.cy };
+      Vec2 prev = p0;
+      for (int i = 0; i < kArcSegs; i++) {
+        double t = (double)(i + 1) / (double)kArcSegs;
+        Vec2 q = quad_point(p0, c, p1, t);
+        add_raw(prev, q);
+        prev = q;
+      }
+    } else {
+      add_raw(p0, p1);
+    }
+  }
+  if (raw.empty()) {
+    if (out) *out = res;
+    return false;
+  }
+
+  /* Split raw segments at proper crossings and T-junction endpoints. */
+  std::vector<std::vector<std::pair<double, int>>> splits(raw.size());
+  for (size_t i = 0; i < raw.size(); i++) {
+    splits[i].push_back(std::make_pair(0.0, raw[i].u));
+    splits[i].push_back(std::make_pair(1.0, raw[i].v));
+  }
+  auto add_t_split = [&](size_t host_idx, const Vec2 &p, int pvid) {
+    const RawWallSeg &hs = raw[host_idx];
+    if (hs.u == pvid || hs.v == pvid) return;
+    Vec2 a = vt.pts[(size_t)hs.u];
+    Vec2 b = vt.pts[(size_t)hs.v];
+    double rx = (double)b.x - (double)a.x;
+    double ry = (double)b.y - (double)a.y;
+    double len2 = rx * rx + ry * ry;
+    if (len2 < 1e-9) return;
+    double t = (((double)p.x - (double)a.x) * rx +
+                ((double)p.y - (double)a.y) * ry) / len2;
+    if (t <= 1e-4 || t >= 1.0 - 1e-4) return;
+    double qx = (double)a.x + rx * t;
+    double qy = (double)a.y + ry * t;
+    double dx = (double)p.x - qx;
+    double dy = (double)p.y - qy;
+    if (dx * dx + dy * dy <=
+        (double)kWallRoomSnapTol * (double)kWallRoomSnapTol) {
+      splits[host_idx].push_back(std::make_pair(t, pvid));
+    }
+  };
+  for (size_t i = 0; i < raw.size(); i++) {
+    for (size_t j = i + 1; j < raw.size(); j++) {
+      Vec2 a = vt.pts[(size_t)raw[i].u];
+      Vec2 b = vt.pts[(size_t)raw[i].v];
+      Vec2 c = vt.pts[(size_t)raw[j].u];
+      Vec2 d = vt.pts[(size_t)raw[j].v];
+      double rx = (double)b.x - (double)a.x;
+      double ry = (double)b.y - (double)a.y;
+      double sx = (double)d.x - (double)c.x;
+      double sy = (double)d.y - (double)c.y;
+      double rlen = std::sqrt(rx * rx + ry * ry);
+      double slen = std::sqrt(sx * sx + sy * sy);
+      if (rlen > 1e-9 && slen > 1e-9) {
+        double denom = rx * sy - ry * sx;
+        if (std::fabs(denom) > 1e-7 * rlen * slen) {
+          double acx = (double)c.x - (double)a.x;
+          double acy = (double)c.y - (double)a.y;
+          double t = (acx * sy - acy * sx) / denom;
+          double u = (acx * ry - acy * rx) / denom;
+          if (t > 1e-5 && t < 1.0 - 1e-5 &&
+              u > 1e-5 && u < 1.0 - 1e-5) {
+            Vec2 q{ (float)((double)a.x + rx * t),
+                    (float)((double)a.y + ry * t) };
+            int qvid = vt.get(q, kWallRoomSnapTol);
+            splits[i].push_back(std::make_pair(t, qvid));
+            splits[j].push_back(std::make_pair(u, qvid));
+          }
+        }
+      }
+      add_t_split(i, c, raw[j].u);
+      add_t_split(i, d, raw[j].v);
+      add_t_split(j, a, raw[i].u);
+      add_t_split(j, b, raw[i].v);
+    }
+  }
+
+  /* Deduplicate atomic segments and compute vertex degrees. */
+  std::vector<std::pair<int, int>> edges;
+  std::set<std::pair<int, int>> edge_seen;
+  for (size_t si = 0; si < raw.size(); si++) {
+    auto &sp = splits[si];
+    std::sort(sp.begin(), sp.end(),
+              [](const std::pair<double, int> &a,
+                 const std::pair<double, int> &b) {
+                if (std::fabs(a.first - b.first) > 1e-12) {
+                  return a.first < b.first;
+                }
+                return a.second < b.second;
+              });
+    std::vector<std::pair<double, int>> uniq;
+    uniq.reserve(sp.size());
+    for (const auto &entry : sp) {
+      double t = entry.first;
+      if (t < 0.0) t = 0.0;
+      if (t > 1.0) t = 1.0;
+      if (!uniq.empty()) {
+        if (uniq.back().second == entry.second) continue;
+        if (std::fabs(uniq.back().first - t) < 1e-9) continue;
+      }
+      uniq.push_back(std::make_pair(t, entry.second));
+    }
+    if (uniq.size() < 2) continue;
+    for (size_t k = 0; k + 1 < uniq.size(); k++) {
+      int va = uniq[k].second;
+      int vb = uniq[k + 1].second;
+      if (va == vb) continue;
+      const Vec2 &pa = vt.pts[(size_t)va];
+      const Vec2 &pb = vt.pts[(size_t)vb];
+      double dx = (double)pb.x - (double)pa.x;
+      double dy = (double)pb.y - (double)pa.y;
+      if (dx * dx + dy * dy < 1e-8) continue;
+      int a = std::min(va, vb);
+      int b = std::max(va, vb);
+      if (edge_seen.insert(std::make_pair(a, b)).second) {
+        edges.push_back(std::make_pair(a, b));
+      }
+    }
+  }
+  if (edges.empty()) {
+    if (out) *out = res;
+    return false;
+  }
+  std::vector<int> degree(vt.pts.size(), 0);
+  for (const auto &e : edges) {
+    degree[(size_t)e.first]++;
+    degree[(size_t)e.second]++;
+  }
+  std::vector<int> open_vids;
+  for (size_t v = 0; v < vt.pts.size(); v++) {
+    if (degree[v] == 1) open_vids.push_back((int)v);
+  }
+
+  /* Already closed: just sync rooms for the selected walls. */
+  if (open_vids.empty()) {
+    EdWallRoomSyncStats stats;
+    std::vector<uint32_t> touched = selected_uids;
+    ed_sync_wall_rooms(proj, floor, defaults, &stats, &touched);
+    res.rooms_created = stats.created;
+    res.rooms_updated = stats.updated;
+    res.created_room_uids = stats.created_uids;
+    if (out) *out = res;
+    return res.rooms_created > 0 || res.rooms_updated > 0;
+  }
+  int n = (int)open_vids.size();
+  if (n < 2 || (n % 2) != 0) {
+    if (out) *out = res;
+    return false;
+  }
+
+  std::vector<Vec2> open_pts;
+  open_pts.reserve((size_t)n);
+  for (int vid : open_vids) open_pts.push_back(vt.pts[(size_t)vid]);
+
+  std::vector<std::vector<char>> valid((size_t)n,
+                                       std::vector<char>((size_t)n, 0));
+  std::vector<std::vector<double>> cap_len(
+      (size_t)n, std::vector<double>((size_t)n, 0.0));
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j < n; j++) {
+      Vec2 a = open_pts[(size_t)i];
+      Vec2 b = open_pts[(size_t)j];
+      double dx = (double)b.x - (double)a.x;
+      double dy = (double)b.y - (double)a.y;
+      double len = std::sqrt(dx * dx + dy * dy);
+      if (len <= 1e-3) continue;
+      bool ok = true;
+      for (const auto &rs : raw) {
+        Vec2 p = vt.pts[(size_t)rs.u];
+        Vec2 q = vt.pts[(size_t)rs.v];
+        if (cap_conflicts_wall_segment(a, b, p, q)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      valid[(size_t)i][(size_t)j] = 1;
+      valid[(size_t)j][(size_t)i] = 1;
+      cap_len[(size_t)i][(size_t)j] = len;
+      cap_len[(size_t)j][(size_t)i] = len;
+    }
+  }
+
+  std::vector<int> best_mate((size_t)n, -1);
+  if (n <= 12) {
+    std::vector<int> cur_mate((size_t)n, -1);
+    bool found = false;
+    double best_total = 1e300;
+    auto dfs = [&](auto &&self, int matched, double total) -> void {
+      if (found && total >= best_total - 1e-9) return;
+      if (matched == n) {
+        if (!found || total < best_total) {
+          found = true;
+          best_total = total;
+          best_mate = cur_mate;
+        }
+        return;
+      }
+      int i = 0;
+      while (i < n && cur_mate[(size_t)i] != -1) i++;
+      if (i >= n) return;
+      for (int j = i + 1; j < n; j++) {
+        if (cur_mate[(size_t)j] != -1) continue;
+        if (!valid[(size_t)i][(size_t)j]) continue;
+        Vec2 a = open_pts[(size_t)i];
+        Vec2 b = open_pts[(size_t)j];
+        bool crossing = false;
+        for (int k = 0; k < i && !crossing; k++) {
+          int m = cur_mate[(size_t)k];
+          if (m <= k) continue;
+          Vec2 c = open_pts[(size_t)k];
+          Vec2 d = open_pts[(size_t)m];
+          if (cap_segments_conflict(a, b, c, d)) crossing = true;
+        }
+        if (crossing) continue;
+        cur_mate[(size_t)i] = j;
+        cur_mate[(size_t)j] = i;
+        self(self, matched + 2,
+             total + cap_len[(size_t)i][(size_t)j]);
+        cur_mate[(size_t)i] = -1;
+        cur_mate[(size_t)j] = -1;
+      }
+    };
+    dfs(dfs, 0, 0.0);
+    if (!found) {
+      if (out) *out = res;
+      return false;
+    }
+  } else {
+    std::vector<std::pair<double, std::pair<int, int>>> cands;
+    for (int i = 0; i < n; i++) {
+      for (int j = i + 1; j < n; j++) {
+        if (!valid[(size_t)i][(size_t)j]) continue;
+        cands.push_back(std::make_pair(
+            cap_len[(size_t)i][(size_t)j], std::make_pair(i, j)));
+      }
+    }
+    std::sort(cands.begin(), cands.end(),
+              [](const std::pair<double, std::pair<int, int>> &a,
+                 const std::pair<double, std::pair<int, int>> &b) {
+                if (std::fabs(a.first - b.first) > 1e-9) {
+                  return a.first < b.first;
+                }
+                if (a.second.first != b.second.first) {
+                  return a.second.first < b.second.first;
+                }
+                return a.second.second < b.second.second;
+              });
+    std::vector<std::pair<int, int>> chosen;
+    for (const auto &cand : cands) {
+      int i = cand.second.first;
+      int j = cand.second.second;
+      if (best_mate[(size_t)i] != -1 || best_mate[(size_t)j] != -1) {
+        continue;
+      }
+      Vec2 a = open_pts[(size_t)i];
+      Vec2 b = open_pts[(size_t)j];
+      bool crossing = false;
+      for (const auto &ch : chosen) {
+        Vec2 c = open_pts[(size_t)ch.first];
+        Vec2 d = open_pts[(size_t)ch.second];
+        if (cap_segments_conflict(a, b, c, d)) {
+          crossing = true;
+          break;
+        }
+      }
+      if (crossing) continue;
+      best_mate[(size_t)i] = j;
+      best_mate[(size_t)j] = i;
+      chosen.push_back(std::make_pair(i, j));
+    }
+    for (int i = 0; i < n; i++) {
+      if (best_mate[(size_t)i] == -1) {
+        if (out) *out = res;
+        return false;
+      }
+    }
+  }
+
+  for (int i = 0; i < n; i++) {
+    int j = best_mate[(size_t)i];
+    if (j < i) continue;
+    Vec2 a = open_pts[(size_t)i];
+    Vec2 b = open_pts[(size_t)j];
+    EdWall cap;
+    cap.uid = proj.alloc_uid();
+    cap.floor = floor;
+    cap.x0 = a.x;
+    cap.y0 = a.y;
+    cap.x1 = b.x;
+    cap.y1 = b.y;
+    cap.cx = (a.x + b.x) * 0.5f;
+    cap.cy = (a.y + b.y) * 0.5f;
+    cap.kind = EWALL_OPEN;
+    cap.cast_shadow = false;
+    proj.walls.push_back(cap);
+    res.cap_uids.push_back(cap.uid);
+    res.caps_added++;
+  }
+
+  EdWallRoomSyncStats stats;
+  std::vector<uint32_t> touched = res.cap_uids;
+  for (uint32_t uid : selected_uids) {
+    if (std::find(touched.begin(), touched.end(), uid) == touched.end()) {
+      touched.push_back(uid);
+    }
+  }
+  ed_sync_wall_rooms(proj, floor, defaults, &stats, &touched);
+  res.rooms_created = stats.created;
+  res.rooms_updated = stats.updated;
+  res.created_room_uids = stats.created_uids;
+  if (out) *out = res;
+  return res.caps_added > 0 || res.rooms_created > 0 ||
+         res.rooms_updated > 0;
 }
 
 static inline bool ed_union_rooms(const std::vector<const EdRoom *> &inputs,

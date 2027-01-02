@@ -603,7 +603,7 @@ static void ear_clip(const std::vector<Vec2> &poly,
 }
 
 static void triangulate_room(const EdRoom &room, std::vector<Vec2> &tris) {
-  if (room.poly.size() < 3) return;
+  if (room.poly.size() < 2) return;
   std::vector<Vec2> outer;
   ed_room_flatten_poly(room, outer);
   if (outer.size() < 3) return;
@@ -799,7 +799,7 @@ void ed_render_gpu_frame(EdApp &app, int fb_w, int fb_h) {
   if (floor) {
     for (const auto &r : app.proj.rooms) {
       if (r.floor != app.cur_floor) continue;
-      if (r.poly.size() < 3) continue;
+      if (r.poly.size() < 2) continue;
       tris.clear();
       triangulate_room(r, tris);
       if (tris.empty()) continue;
@@ -844,7 +844,10 @@ void ed_render_gpu_frame(EdApp &app, int fb_w, int fb_h) {
   int wall_shadow_first = (int)shadow_verts.size();
   if (floor) {
     for (const auto &w : app.proj.walls) {
-      if (w.floor != app.cur_floor || !w.cast_shadow) continue;
+      if (w.floor != app.cur_floor || !w.cast_shadow ||
+          w.kind == EWALL_OPEN) {
+        continue;
+      }
       Vec2 p0{ w.x0, w.y0 };
       Vec2 p1{ w.x1, w.y1 };
       if (w.kind == EWALL_ARC) {
@@ -1932,7 +1935,7 @@ static void draw_onion_floor(const MapDraw &m, const EdApp &app) {
   /* Rooms: subtle tinted fill + crisp perimeter and hole outlines. */
   for (const auto &r : app.proj.rooms) {
     if (r.floor != of) continue;
-    if (r.poly.size() >= 3 && !r.outline_only) {
+    if (r.poly.size() >= 2 && !r.outline_only) {
       std::vector<Vec2> tris;
       triangulate_room(r, tris);
       for (size_t i = 0; i + 2 < tris.size(); i += 3) {
@@ -1952,7 +1955,7 @@ static void draw_onion_floor(const MapDraw &m, const EdApp &app) {
 
   /* Standalone walls. */
   for (const auto &w : app.proj.walls) {
-    if (w.floor != of) continue;
+    if (w.floor != of || w.kind == EWALL_OPEN) continue;
     if (w.kind == EWALL_ARC) {
       ImVec2 p0 = ms(m, w.x0, w.y0);
       ImVec2 pc = ms(m, w.cx, w.cy);
@@ -2508,11 +2511,23 @@ static void draw_ghosts(const MapDraw &m) {
     std::vector<ImVec2> pts;
     for (const auto &p : app.draft_pts) pts.push_back(ms(m, p.x, p.y));
     if (app.cursor_in_canvas) pts.push_back(ms(m, app.snap_pos.x, app.snap_pos.y));
-    ImU32 col = col_rgba(242, 226, 170, 235);
-    draw_polyline_points(dl, pts, col, std::max(1.6f, 2.0f * app.zoom), false);
-    for (const auto &p : app.draft_pts) {
-      ImVec2 s = ms(m, p.x, p.y);
-      dl->AddCircleFilled(s, 3.2f, col);
+    if (app.wall_kind == EWALL_OPEN) {
+      ImU32 col = IM_COL32(72, 210, 224, 215);
+      float th = std::max(1.25f, 1.8f * app.zoom);
+      for (size_t i = 0; i + 1 < pts.size(); i++) {
+        draw_dashed_line_s(dl, pts[i], pts[i + 1], col, th, 8.0f, 6.0f);
+      }
+      for (const auto &p : app.draft_pts) {
+        ImVec2 s = ms(m, p.x, p.y);
+        draw_circle_s(dl, s.x, s.y, 2.5f, col);
+      }
+    } else {
+      ImU32 col = col_rgba(242, 226, 170, 235);
+      draw_polyline_points(dl, pts, col, std::max(1.6f, 2.0f * app.zoom), false);
+      for (const auto &p : app.draft_pts) {
+        ImVec2 s = ms(m, p.x, p.y);
+        dl->AddCircleFilled(s, 3.2f, col);
+      }
     }
   }
 
@@ -2707,7 +2722,7 @@ static void draw_reveal_sections_overlay(const MapDraw &m) {
   float fsz = 12.0f;
 
   for (const auto &r : app.proj.rooms) {
-    if (r.floor != app.cur_floor || r.poly.size() < 3) continue;
+    if (r.floor != app.cur_floor || r.poly.size() < 2) continue;
     std::vector<Vec2> flat;
     ed_room_flatten_poly(r, flat);
     if (flat.size() < 3) continue;
@@ -2811,6 +2826,16 @@ void ed_render_build_drawlist(EdApp &app) {
   }
   for (const auto &w : app.proj.walls) {
     if (w.floor != app.cur_floor) continue;
+    if (w.kind == EWALL_OPEN) {
+      if (app.preview_mode) continue;
+      ImVec2 p0 = ms(m, w.x0, w.y0), p1 = ms(m, w.x1, w.y1);
+      ImU32 open_col = IM_COL32(72, 210, 224, 215);
+      float open_th = std::max(1.25f, 1.8f * app.zoom);
+      draw_dashed_line_s(dl, p0, p1, open_col, open_th, 8.0f, 6.0f);
+      draw_circle_s(dl, p0.x, p0.y, 2.5f, open_col);
+      draw_circle_s(dl, p1.x, p1.y, 2.5f, open_col);
+      continue;
+    }
     ImU32 col;
     float wth;
     if (w.kind == EWALL_OUTLINE) {

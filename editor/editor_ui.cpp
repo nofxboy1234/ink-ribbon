@@ -848,6 +848,7 @@ static void scan_wall_snap_floor(const EdApp &app, int floor, Vec2 p,
   }
   for (const auto &w : app.proj.walls) {
     if (w.floor != floor) continue;
+    if (w.kind == EWALL_OPEN || w.kind == EWALL_DECOR) continue;
     if (w.kind == EWALL_ARC) {
       Vec2 p0{ w.x0, w.y0 }, p1{ w.x1, w.y1 }, c{ w.cx, w.cy };
       Vec2 prev = p0;
@@ -1743,6 +1744,56 @@ static void collect_selected_floor_rooms(const EdApp &app,
   }
 }
 
+static void collect_selected_floor_walls(const EdApp &app,
+                                         std::vector<uint32_t> &out) {
+  out.clear();
+  for (uint32_t uid : app.selection) {
+    const EdWall *w = find_uid(app.proj.walls, uid);
+    if (!w || w->floor != app.cur_floor || w->kind == EWALL_DECOR) continue;
+    if (std::find(out.begin(), out.end(), uid) != out.end()) continue;
+    out.push_back(uid);
+  }
+}
+
+static bool do_close_open_shape_as_room(EdApp &app) {
+  std::vector<uint32_t> walls;
+  collect_selected_floor_walls(app, walls);
+  if (walls.empty()) {
+    ed_set_status(app, "Select at least one structural wall to close.");
+    return false;
+  }
+  app.proj.push_undo();
+  EdCloseOpenWallsResult res;
+  EdWallRoomDefaults defs = wall_room_defaults(app);
+  bool ok = ed_close_open_wall_shape(app.proj, app.cur_floor, walls, defs,
+                                     &res);
+  prune_selection(app);
+  char msg[192];
+  if (ok) {
+    if (res.rooms_updated > 0) {
+      snprintf(msg, sizeof(msg),
+               "Closed open shape: +%d open %s, +%d room%s, %d updated",
+               res.caps_added,
+               res.caps_added == 1 ? "boundary" : "boundaries",
+               res.rooms_created,
+               res.rooms_created == 1 ? "" : "s",
+               res.rooms_updated);
+    } else {
+      snprintf(msg, sizeof(msg),
+               "Closed open shape: +%d open %s, +%d room%s",
+               res.caps_added,
+               res.caps_added == 1 ? "boundary" : "boundaries",
+               res.rooms_created,
+               res.rooms_created == 1 ? "" : "s");
+    }
+  } else {
+    snprintf(msg, sizeof(msg),
+             "Close Open Shape: no clean non-crossing cap pairing found");
+  }
+  ed_set_status(app, msg);
+  return ok;
+}
+
 static bool do_union_rooms(EdApp &app,
                            const std::vector<uint32_t> &room_uids) {
   if (room_uids.size() < 2) return false;
@@ -1856,6 +1907,12 @@ static void process_hotkeys(EdApp &app) {
   }
 
   bool ctrl = io.KeyCtrl;
+  if (io.KeyShift && !ctrl && !io.KeyAlt &&
+      ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+    std::vector<uint32_t> close_walls;
+    collect_selected_floor_walls(app, close_walls);
+    if (!close_walls.empty()) do_close_open_shape_as_room(app);
+  }
   if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
     ed_init_default_project(app.proj);
     cancel_drafts(app);
@@ -2624,7 +2681,8 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
               w.cy = (from.y + to.y) * 0.5f;
               w.kind = app.wall_kind == EWALL_ARC ? EWALL_SOLID
                                                   : app.wall_kind;
-              w.cast_shadow = app.wall_cast_shadow;
+              w.cast_shadow =
+                  w.kind == EWALL_OPEN ? false : app.wall_cast_shadow;
               uint32_t nu = w.uid;
               app.proj.walls.push_back(w);
               app.wall_chain_segments = next_segments;
@@ -2972,10 +3030,22 @@ static void ui_tool_options(EdApp &app) {
       break;
     }
     case TOOL_WALL: {
-      static const char *kinds[4] = { "Solid", "Decor", "Outline", "Curved Arc" };
+      static const char *kinds[5] = { "Solid", "Decor", "Outline",
+                                      "Curved Arc", "Open Boundary" };
       ImGui::SetNextItemWidth(-1.0f);
-      ImGui::Combo("Kind", &app.wall_kind, kinds, 4);
-      ImGui::Checkbox("Cast Shadow", &app.wall_cast_shadow);
+      ImGui::Combo("Kind", &app.wall_kind, kinds, 5);
+      if (app.wall_kind == EWALL_OPEN) {
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Cast Shadow", &app.wall_cast_shadow);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip(
+              "Invisible open room edge (closes rooms without "
+              "drawing/colliding wall)");
+        }
+      } else {
+        ImGui::Checkbox("Cast Shadow", &app.wall_cast_shadow);
+      }
       ImGui::Checkbox("Auto-room closed walls", &app.auto_wall_rooms);
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
@@ -3460,11 +3530,16 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     if (!o) return;
     ImGui::SeparatorText("Wall");
     int old_floor = o->floor;
+    int old_kind = o->kind;
     bool changed = false;
     if (floor_combo("Floor", &o->floor, app.proj)) changed = true;
-    static const char *wk[4] = { "Solid", "Decor", "Outline", "Curved Arc" };
+    static const char *wk[5] = { "Solid", "Decor", "Outline", "Curved Arc",
+                                 "Open Boundary" };
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("Kind", &o->kind, wk, 4)) changed = true;
+    if (ImGui::Combo("Kind", &o->kind, wk, 5)) {
+      changed = true;
+      if (o->kind == EWALL_OPEN) o->cast_shadow = false;
+    }
     if (ImGui::DragFloat("X0", &o->x0, 1.0f)) changed = true;
     if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) changed = true;
     if (ImGui::DragFloat("X1", &o->x1, 1.0f)) changed = true;
@@ -3473,15 +3548,33 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
       if (ImGui::DragFloat("Ctrl X", &o->cx, 1.0f)) changed = true;
       if (ImGui::DragFloat("Ctrl Y", &o->cy, 1.0f)) changed = true;
     }
-    if (ImGui::Checkbox("Cast shadow", &o->cast_shadow)) changed = true;
+    if (o->kind == EWALL_OPEN) {
+      ImGui::BeginDisabled();
+      ImGui::Checkbox("Cast shadow", &o->cast_shadow);
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "Invisible open room edge (closes rooms without "
+            "drawing/colliding wall)");
+      }
+    } else {
+      if (ImGui::Checkbox("Cast shadow", &o->cast_shadow)) changed = true;
+    }
+    bool switched_open = (o->kind == EWALL_OPEN && old_kind != EWALL_OPEN);
     if (changed) {
       app.editing_inspector = true;
-      if (app.auto_wall_rooms) {
+      if (app.auto_wall_rooms || switched_open) {
         std::vector<uint32_t> touched{ o->uid };
         sync_wall_rooms_for_floor(app, old_floor, nullptr, &touched);
         if (o->floor != old_floor) {
           sync_wall_rooms_for_floor(app, o->floor, nullptr, &touched);
         }
+      }
+    }
+    if (app.selection.size() == 1) {
+      if (ImGui::Button("Close Open Shape as Room (Shift+C)",
+                        ImVec2(-1.0f, 0.0f))) {
+        do_close_open_shape_as_room(app);
       }
     }
   } else if (kind == OBJ_DOOR) {
@@ -3995,6 +4088,14 @@ static void ui_right_panel(EdApp &app, float x, float y, float w, float h) {
           ImGui::TextDisabled("Selected: %d objects (primary: %s)",
                               (int)app.selection.size(),
                               app.proj.describe_uid(uid).c_str());
+          std::vector<uint32_t> close_walls;
+          collect_selected_floor_walls(app, close_walls);
+          if (!close_walls.empty()) {
+            if (ImGui::Button("Close Open Shape as Room (Shift+C)",
+                              ImVec2(-1.0f, 0.0f))) {
+              do_close_open_shape_as_room(app);
+            }
+          }
         }
         ui_inspector_properties(app, uid);
       }
@@ -4407,6 +4508,14 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
                  "Detect Rooms from Walls: %d created, %d updated, %d removed",
                  stats.created, stats.updated, stats.removed);
         ed_set_status(app, msg);
+      }
+      {
+        std::vector<uint32_t> close_walls;
+        collect_selected_floor_walls(app, close_walls);
+        if (ImGui::MenuItem("Close Open Shape as Room", "Shift+C", false,
+                            !close_walls.empty())) {
+          do_close_open_shape_as_room(app);
+        }
       }
       if (ImGui::MenuItem("Delete Selected", "Del", false, !app.selection.empty())) {
         bool touches_walls = selection_touches_walls_or_doors(app);

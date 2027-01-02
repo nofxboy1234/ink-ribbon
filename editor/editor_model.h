@@ -96,7 +96,8 @@ enum EdWallKind {
   EWALL_SOLID = 0,
   EWALL_DECOR = 1,
   EWALL_OUTLINE = 2,
-  EWALL_ARC = 3
+  EWALL_ARC = 3,
+  EWALL_OPEN = 4 /* Invisible/non-colliding room boundary for open ends & archways */
 };
 
 /* Special selection uid for the singleton player start marker. */
@@ -768,8 +769,9 @@ struct EdProject {
     }
     for (const auto &o : walls) {
       if (o.uid == uid) {
-        static const char *kinds[] = { "Wall", "Decor Wall", "Outline Wall", "Arc Wall" };
-        const char *k = kinds[(o.kind >= 0 && o.kind < 4) ? o.kind : 0];
+        static const char *kinds[] = { "Wall", "Decor Wall", "Outline Wall",
+                                       "Arc Wall", "Open Boundary" };
+        const char *k = kinds[(o.kind >= 0 && o.kind < 5) ? o.kind : 0];
         return std::string(k) + " #" + std::to_string(o.uid);
       }
     }
