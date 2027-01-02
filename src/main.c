@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 
 #include <GL/gl.h>
 
@@ -31,7 +32,7 @@ extern int XFlush(Display *display);
 #include "ui.h"
 
 #define TRACE_INTERVAL 0.1
-#define MAX_SCRIPT_CMDS 512
+#define MAX_SCRIPT_CMDS 131072
 #define MAX_SCRIPT_HOLDS 8
 
 /* ------------------------------------------------------------------ */
@@ -44,6 +45,13 @@ static char s_script_path[1024];
 static char s_screenshot_dir[1024];
 static char s_level_path[1024];
 static bool s_builtin_flag = false;
+static char s_record_raw_path[1024];
+static int s_win_w = 1920;
+static int s_win_h = 1080;
+static bool s_no_msaa = false;
+static double s_fixed_dt = 0.0;
+static double s_pace_dt = 0.0;
+static uint64_t s_last_pace_tick = 0;
 
 /* ------------------------------------------------------------------ */
 /* Input state                                                         */
@@ -94,7 +102,7 @@ typedef struct ScriptCmd {
   float zoom;
   float mouse_dx;
   float mouse_dy;
-  char path[1024];
+  char path[512];
 } ScriptCmd;
 
 typedef struct ScriptHold {
@@ -103,7 +111,7 @@ typedef struct ScriptHold {
   double end_time;
 } ScriptHold;
 
-static ScriptCmd s_cmds[MAX_SCRIPT_CMDS];
+static ScriptCmd *s_cmds = NULL;
 static int s_ncmds = 0;
 static int s_cmd_idx = 0;
 static double s_script_next_time = 0.0;
@@ -123,6 +131,10 @@ static FILE *s_trace_file = NULL;
 static double s_trace_accum = 0.0;
 static bool s_has_pending_shot = false;
 static char s_pending_shot[1024];
+static FILE *s_record_raw_file = NULL;
+static unsigned char *s_record_raw_buf = NULL;
+static int s_record_raw_w = 0;
+static int s_record_raw_h = 0;
 
 /* ------------------------------------------------------------------ */
 /* Utility                                                             */
@@ -232,6 +244,13 @@ static void load_script(const char *path) {
   FILE *f = fopen(path, "r");
   if (!f) {
     return;
+  }
+  if (!s_cmds) {
+    s_cmds = (ScriptCmd *)calloc((size_t)MAX_SCRIPT_CMDS, sizeof(ScriptCmd));
+    if (!s_cmds) {
+      fclose(f);
+      return;
+    }
   }
   char line[1024];
   while (fgets(line, sizeof(line), f) && s_ncmds < MAX_SCRIPT_CMDS) {
@@ -623,6 +642,29 @@ static void capture_screenshot(const char *path) {
   free(rgb);
 }
 
+static void record_raw_frame(void) {
+  if (!s_record_raw_file) {
+    return;
+  }
+  int w = sapp_width();
+  int h = sapp_height();
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  if (!s_record_raw_buf || s_record_raw_w != w || s_record_raw_h != h) {
+    free(s_record_raw_buf);
+    s_record_raw_buf = (unsigned char *)malloc((size_t)w * (size_t)h * 3u);
+    s_record_raw_w = w;
+    s_record_raw_h = h;
+    if (!s_record_raw_buf) {
+      return;
+    }
+  }
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, s_record_raw_buf);
+  fwrite(s_record_raw_buf, 1, (size_t)w * (size_t)h * 3u, s_record_raw_file);
+}
+
 /* Warp the real OS pointer onto Claire's screen pixel (startup / R reset) so
  * the absolute reticle always has physical room to move across the map. */
 static void warp_os_pointer_to(float logical_x, float logical_y) {
@@ -708,6 +750,7 @@ static void app_init(void) {
 
   load_script(s_script_path);
   game_init(&s_game);
+  s_last_pace_tick = stm_now();
 
   if (s_trace_path[0] != '\0') {
     ensure_parent_dirs(s_trace_path);
@@ -715,6 +758,9 @@ static void app_init(void) {
     if (s_trace_file) {
       trace_write_snapshot();
     }
+  }
+  if (s_record_raw_path[0] != '\0') {
+    s_record_raw_file = fopen(s_record_raw_path, "wb");
   }
 }
 
@@ -730,8 +776,13 @@ static void app_frame(void) {
     if (inst > 1000.0f) inst = 1000.0f;
     s_fps_ema += (inst - s_fps_ema) * 0.08f;
   }
-  float dt = (float)raw_dt;
-  if (dt > 0.05f) dt = 0.05f;
+  float dt;
+  if (s_fixed_dt > 0.0) {
+    dt = (float)s_fixed_dt;
+  } else {
+    dt = (float)raw_dt;
+    if (dt > 0.05f) dt = 0.05f;
+  }
 
   script_step();
   Input in;
@@ -757,6 +808,7 @@ static void app_frame(void) {
   r_begin_frame(sapp_width(), sapp_height(), s_game.time, 1080.0f);
   ui_draw(&s_game, r_logical_w(), r_logical_h(), s_fps_ema);
   r_end_frame();
+  record_raw_frame();
 
   if (s_has_pending_shot) {
     capture_screenshot(s_pending_shot);
@@ -767,6 +819,18 @@ static void app_frame(void) {
   if (s_trace_file && s_trace_accum >= TRACE_INTERVAL) {
     s_trace_accum = 0.0;
     trace_write_snapshot();
+  }
+
+  if (s_pace_dt > 0.0) {
+    double elapsed = stm_sec(stm_since(s_last_pace_tick));
+    if (elapsed < s_pace_dt) {
+      double rem = s_pace_dt - elapsed;
+      struct timespec ts;
+      ts.tv_sec = (time_t)rem;
+      ts.tv_nsec = (long)((rem - (double)ts.tv_sec) * 1e9);
+      nanosleep(&ts, NULL);
+    }
+    s_last_pace_tick = stm_now();
   }
 
   if (s_game.request_quit || s_script_quit) {
@@ -783,6 +847,16 @@ static void app_cleanup(void) {
     fclose(s_trace_file);
     s_trace_file = NULL;
   }
+  if (s_record_raw_file) {
+    fclose(s_record_raw_file);
+    s_record_raw_file = NULL;
+  }
+  free(s_record_raw_buf);
+  s_record_raw_buf = NULL;
+  s_record_raw_w = 0;
+  s_record_raw_h = 0;
+  free(s_cmds);
+  s_cmds = NULL;
   r_shutdown();
   sg_shutdown();
 }
@@ -881,6 +955,7 @@ sapp_desc sokol_main(int argc, char *argv[]) {
   s_script_path[0] = '\0';
   s_screenshot_dir[0] = '\0';
   s_level_path[0] = '\0';
+  s_record_raw_path[0] = '\0';
   s_builtin_flag = false;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--windowed") == 0) {
@@ -891,10 +966,32 @@ sapp_desc sokol_main(int argc, char *argv[]) {
       snprintf(s_level_path, sizeof(s_level_path), "%s", argv[++i]);
     } else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
       snprintf(s_trace_path, sizeof(s_trace_path), "%s", argv[++i]);
-    } else if (strcmp(argv[i], "--input-script") == 0 && i + 1 < argc) {
+    } else if ((strcmp(argv[i], "--input-script") == 0 ||
+                strcmp(argv[i], "--script") == 0) &&
+               i + 1 < argc) {
       snprintf(s_script_path, sizeof(s_script_path), "%s", argv[++i]);
+    } else if (strcmp(argv[i], "--record-raw") == 0 && i + 1 < argc) {
+      snprintf(s_record_raw_path, sizeof(s_record_raw_path), "%s", argv[++i]);
     } else if (strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc) {
       snprintf(s_screenshot_dir, sizeof(s_screenshot_dir), "%s", argv[++i]);
+    } else if (strcmp(argv[i], "--no-msaa") == 0) {
+      s_no_msaa = true;
+    } else if (strcmp(argv[i], "--fixed-dt") == 0 && i + 1 < argc) {
+      double v = atof(argv[++i]);
+      if (v >= 0.001 && v <= 0.1) s_fixed_dt = v;
+    } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+      double v = atof(argv[++i]);
+      if (v >= 1.0 && v <= 240.0) {
+        s_pace_dt = 1.0 / v;
+        if (s_fixed_dt <= 0.0) s_fixed_dt = s_pace_dt;
+      }
+    } else if ((strcmp(argv[i], "--width") == 0 ||
+                strcmp(argv[i], "--height") == 0) && i + 1 < argc) {
+      int v = atoi(argv[++i]);
+      if (v >= 320 && v <= 3840) {
+        if (strcmp(argv[i - 1], "--width") == 0) s_win_w = v;
+        else s_win_h = v;
+      }
     }
   }
   bool custom_active = false;
@@ -923,10 +1020,10 @@ sapp_desc sokol_main(int argc, char *argv[]) {
   desc.frame_cb = app_frame;
   desc.cleanup_cb = app_cleanup;
   desc.event_cb = app_event;
-  desc.width = 1920;
-  desc.height = 1080;
-  desc.sample_count = 4;
-  desc.swap_interval = 1;
+  desc.width = s_win_w;
+  desc.height = s_win_h;
+  desc.sample_count = s_no_msaa ? 1 : 4;
+  desc.swap_interval = (s_record_raw_path[0] != '\0') ? 0 : 1;
   desc.high_dpi = true;
   desc.fullscreen = !s_windowed;
   desc.window_title = custom_active ? "Ink Ribbon - Custom Level"

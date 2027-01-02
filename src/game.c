@@ -1706,6 +1706,15 @@ static bool complete_puzzle(Game *g, int pidx) {
     auto_discard_spent_items(g);
     return true;
   }
+  if (p->kind == PUZ_CARD_READER) {
+    g->garage_gate_open = true;
+  } else if (p->kind == PUZ_ELEV_POWER) {
+    g->elevator_powered = true;
+  } else if (p->kind == PUZ_FIRE_VALVE) {
+    g->fire_extinguished = true;
+  } else if (p->kind == PUZ_JACK) {
+    g->bookcase_moved = true;
+  }
   if (p->reward1 != ITEM_NONE &&
       inv_add_stack(g, p->reward1, p->reward1_count, false, false) < 0) {
     game_toast(g, "Inventory is full.");
@@ -2010,7 +2019,14 @@ static void do_map_interact(Game *g) {
     if (p->solved) {
       return;
     }
-    if (p->required_item != ITEM_NONE) {
+    bool dedicated_item_kind =
+        p->kind == PUZ_KEYCARD || p->kind == PUZ_FUSEBOX ||
+        p->kind == PUZ_GODDESS || p->kind == PUZ_ART_STATUE ||
+        p->kind == PUZ_STARS_PC || p->kind == PUZ_C4 ||
+        p->kind == PUZ_JACK || p->kind == PUZ_CLOCK ||
+        p->kind == PUZ_POWER_PANEL || p->kind == PUZ_CARD_READER ||
+        p->kind == PUZ_VALVE;
+    if (p->required_item != ITEM_NONE && !dedicated_item_kind) {
       int slot = game_find_item_slot(g, p->required_item);
       if (slot < 0) {
         const ItemDef *rd = item_def(p->required_item);
@@ -2243,6 +2259,7 @@ static void do_map_interact(Game *g) {
           unlock_door(g, DOOR_POWER_PANEL_GATE);
         }
         p->solved = true;
+        g->puzzles_solved++;
         trigger_puzzle_links(g, pi);
         auto_discard_spent_items(g);
         return;
@@ -2580,6 +2597,59 @@ static bool floor_viewable(const Game *g, FloorId fl) {
   return true;
 }
 
+static bool custom_exit_gate_passed(const Game *g) {
+  if (!g->world.is_custom || !g->garage_gate_open || g->game_completed) {
+    return false;
+  }
+  const World *w = &g->world;
+  int card_floor = -1;
+  bool has_trigger_gate = false;
+  for (int i = 0; i < w->link_count; i++) {
+    const WorldLink *lk = &w->links[i];
+    if (lk->kind != WLINK_TRIGGERS ||
+        lk->from_type != WOBJ_PUZZLE || lk->to_type != WOBJ_DOOR) {
+      continue;
+    }
+    if (lk->from_idx < 0 || lk->from_idx >= w->puzzle_count ||
+        w->puzzles[lk->from_idx].kind != PUZ_CARD_READER) {
+      continue;
+    }
+    if (lk->to_idx < 0 || lk->to_idx >= w->door_count) {
+      continue;
+    }
+    has_trigger_gate = true;
+    card_floor = (int)w->puzzles[lk->from_idx].floor;
+    const Door *d = &w->doors[lk->to_idx];
+    if (d->floor == g->player_floor && d->state == DOOR_UNLOCKED &&
+        g->py <= d->y - 6.0f) {
+      return true;
+    }
+  }
+  if (has_trigger_gate && card_floor < 0) {
+    card_floor = (int)g->player_floor;
+  }
+  if (has_trigger_gate && card_floor != (int)g->player_floor) {
+    return false;
+  }
+  for (int i = 0; i < w->door_count; i++) {
+    const Door *d = &w->doors[i];
+    if (d->floor != g->player_floor || d->state != DOOR_UNLOCKED) {
+      continue;
+    }
+    if (d->mark != DMARK_ELEC && d->mark != DMARK_HAZARD) {
+      continue;
+    }
+    if (has_trigger_gate && card_floor >= 0 &&
+        d->floor != (FloorId)card_floor) {
+      continue;
+    }
+    if (g->py <= d->y - 6.0f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void update_map(Game *g, const Input *in, float dt) {
   float ix = 0.0f, iy = 0.0f;
   if (kd(in, SAPP_KEYCODE_W) || kd(in, SAPP_KEYCODE_UP)) iy -= 1.0f;
@@ -2683,11 +2753,16 @@ static void update_map(Game *g, const Input *in, float dt) {
     g->turning_in_place = false;
   }
 
-  if (!g->world.is_custom &&
+  bool exited_garage =
+      !g->world.is_custom &&
       g->player_floor == FLOOR_B1 &&
       g->world.room_count > ROOM_PARKING_GARAGE &&
       g->current_room == ROOM_PARKING_GARAGE && g->garage_gate_open &&
-      g->py <= GARAGE_EXIT_Y && !g->game_completed) {
+      g->py <= GARAGE_EXIT_Y && !g->game_completed;
+  if (!exited_garage && custom_exit_gate_passed(g)) {
+    exited_garage = true;
+  }
+  if (exited_garage) {
     g->game_completed = true;
     g->screen = SCR_COMPLETE;
     g->active_tab = -1;
