@@ -90,7 +90,7 @@ static const char *kFsRef =
   "out vec4 frag_color;\n"
   "void main() {\n"
   "  vec4 c = texture(u_tex, v_uv);\n"
-  "  frag_color = vec4(c.rgb, c.a * u_tint.w);\n"
+  "  frag_color = vec4(c.rgb * u_tint.rgb, c.a * u_tint.w);\n"
   "}\n";
 
 static const char *kVsFill =
@@ -165,6 +165,7 @@ static sg_shader s_shd_ed_fill = { 0 };
 static sg_shader s_shd_ed_shadow = { 0 };
 static sg_pipeline s_pip_grid = { 0 };
 static sg_pipeline s_pip_ref = { 0 };
+static sg_pipeline s_pip_ref_add = { 0 };
 static sg_pipeline s_pip_fill = { 0 };
 static sg_pipeline s_pip_shadow_room = { 0 };
 static sg_pipeline s_pip_shadow_any = { 0 };
@@ -209,8 +210,18 @@ static void make_color_blend(sg_pipeline_desc &pd) {
   pd.colors[0].blend.op_alpha = SG_BLENDOP_ADD;
 }
 
+static void make_additive_blend(sg_pipeline_desc &pd) {
+  pd.colors[0].blend.enabled = true;
+  pd.colors[0].blend.src_factor_rgb = SG_BLENDFACTOR_SRC_ALPHA;
+  pd.colors[0].blend.dst_factor_rgb = SG_BLENDFACTOR_ONE;
+  pd.colors[0].blend.op_rgb = SG_BLENDOP_ADD;
+  pd.colors[0].blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
+  pd.colors[0].blend.dst_factor_alpha = SG_BLENDFACTOR_ONE;
+  pd.colors[0].blend.op_alpha = SG_BLENDOP_ADD;
+}
+
 static sg_pipeline make_simple_pipeline(sg_shader shd, const char *label,
-                                        bool blend) {
+                                        bool blend, bool additive = false) {
   sg_pipeline_desc pd = {};
   pd.shader = shd;
   pd.primitive_type = SG_PRIMITIVETYPE_TRIANGLES;
@@ -219,7 +230,10 @@ static sg_pipeline make_simple_pipeline(sg_shader shd, const char *label,
   pd.depth.pixel_format = SG_PIXELFORMAT_DEPTH_STENCIL;
   pd.depth.compare = SG_COMPAREFUNC_ALWAYS;
   pd.depth.write_enabled = false;
-  if (blend) make_color_blend(pd);
+  if (blend) {
+    if (additive) make_additive_blend(pd);
+    else make_color_blend(pd);
+  }
   pd.label = label;
   return sg_make_pipeline(&pd);
 }
@@ -295,6 +309,8 @@ bool ed_render_init(void) {
 
   s_pip_grid = make_simple_pipeline(s_shd_ed_grid, "ed-grid-pipeline", true);
   s_pip_ref = make_simple_pipeline(s_shd_ed_ref, "ed-ref-pipeline", true);
+  s_pip_ref_add =
+      make_simple_pipeline(s_shd_ed_ref, "ed-ref-add-pipeline", true, true);
 
   /* Fill pipeline: writes color and REPLACE stencil with unique room id. */
   {
@@ -406,6 +422,7 @@ void ed_render_shutdown(void) {
   sg_destroy_pipeline(s_pip_shadow_any);
   sg_destroy_pipeline(s_pip_shadow_room);
   sg_destroy_pipeline(s_pip_fill);
+  sg_destroy_pipeline(s_pip_ref_add);
   sg_destroy_pipeline(s_pip_ref);
   sg_destroy_pipeline(s_pip_grid);
   sg_destroy_shader(s_shd_ed_shadow);
@@ -779,6 +796,15 @@ void ed_render_gpu_frame(EdApp &app, int fb_w, int fb_h) {
   if (floor && floor->ref_visible && !floor->ref_path.empty()) {
     ref_tex = get_ref_texture(floor->ref_path);
   }
+  const EdFloor *onion_ref_fl = nullptr;
+  EdRefTex *onion_ref_tex = nullptr;
+  if (!app.preview_mode && app.onion_enabled && app.onion_show_ref) {
+    onion_ref_fl = ed_floor_by_index(app.proj, app.onion_floor);
+    if (onion_ref_fl && app.onion_floor != app.cur_floor &&
+        !onion_ref_fl->ref_path.empty()) {
+      onion_ref_tex = get_ref_texture(onion_ref_fl->ref_path);
+    }
+  }
 
   /* CPU geometry for GPU fill/shadow layers. */
   std::vector<EdGpuVtx> fill_verts;
@@ -939,6 +965,30 @@ void ed_render_gpu_frame(EdApp &app, int fb_w, int fb_h) {
     sg_apply_bindings(&bnd);
     sg_range ru = { ref_u, sizeof(ref_u) };
     sg_range tu = { tint, sizeof(tint) };
+    sg_apply_uniforms(0, &ru);
+    sg_apply_uniforms(1, &tu);
+    sg_draw(0, 6, 1);
+  }
+
+  /* Onion skin reference image quad (cyan additive tint) */
+  if (onion_ref_tex && onion_ref_fl) {
+    float ow = (float)onion_ref_tex->w * onion_ref_fl->ref_scale;
+    float oh = (float)onion_ref_tex->h * onion_ref_fl->ref_scale;
+    float onion_u[8] = {
+      view[0], view[1], view[2], view[3],
+      onion_ref_fl->ref_x, onion_ref_fl->ref_y, ow, oh,
+    };
+    float oa = app.onion_opacity * 0.75f;
+    if (oa < 0.08f) oa = 0.08f;
+    if (oa > 0.85f) oa = 0.85f;
+    float onion_tint[4] = { 0.35f, 0.90f, 1.0f, oa };
+    sg_apply_pipeline(s_pip_ref_add);
+    sg_bindings bnd = {};
+    bnd.views[0] = onion_ref_tex->view;
+    bnd.samplers[0] = s_smp_linear;
+    sg_apply_bindings(&bnd);
+    sg_range ru = { onion_u, sizeof(onion_u) };
+    sg_range tu = { onion_tint, sizeof(onion_tint) };
     sg_apply_uniforms(0, &ru);
     sg_apply_uniforms(1, &tu);
     sg_draw(0, 6, 1);
@@ -2688,6 +2738,44 @@ static void draw_ghosts(const MapDraw &m) {
   }
 }
 
+static void draw_ref_align_overlay(const MapDraw &m, const EdApp &app) {
+  if (!app.ref_align_active) return;
+  ImDrawList *dl = m.dl;
+  const ImU32 cyan = col_hex(0x48d8ff, 0.96f);
+  const ImU32 amber = col_hex(0xffb84d, 0.96f);
+  if (app.ref_align_step >= 1) {
+    ImVec2 p0 = ms(m, app.ref_align_p0.x, app.ref_align_p0.y);
+    dl->AddCircleFilled(p0, 6.5f, col_rgba(8, 22, 28, 180));
+    dl->AddCircle(p0, 7.5f, cyan, 20, 2.0f);
+    dl->AddLine(ImVec2(p0.x - 12.0f, p0.y), ImVec2(p0.x + 12.0f, p0.y),
+                amber, 1.4f);
+    dl->AddLine(ImVec2(p0.x, p0.y - 12.0f), ImVec2(p0.x, p0.y + 12.0f),
+                amber, 1.4f);
+    if (app.cursor_in_canvas) {
+      ImVec2 cur = ms(m, app.cursor_world_x, app.cursor_world_y);
+      draw_dashed_line_s(dl, p0, cur, col_hex(0xffd166, 0.95f), 1.8f,
+                         8.0f, 5.0f);
+      dl->AddCircle(cur, 5.0f, amber, 16, 1.6f);
+      draw_circle_s(dl, cur.x, cur.y, 1.6f, amber);
+    }
+  } else if (app.cursor_in_canvas) {
+    ImVec2 cur = ms(m, app.cursor_world_x, app.cursor_world_y);
+    dl->AddLine(ImVec2(cur.x - 14.0f, cur.y), ImVec2(cur.x + 14.0f, cur.y),
+                cyan, 1.2f);
+    dl->AddLine(ImVec2(cur.x, cur.y - 14.0f), ImVec2(cur.x, cur.y + 14.0f),
+                cyan, 1.2f);
+    dl->AddCircle(cur, 4.5f, cyan, 16, 1.4f);
+  }
+  const char *hint =
+      app.ref_align_step == 0
+          ? "Ref Align 1/2: Click a stairwell point on the CURRENT floor"
+          : "Ref Align 2/2: Click matching point on ONION SKIN floor (Right-click/Esc cancels)";
+  float cx = (m.canvas_l + m.canvas_r) * 0.5f;
+  float cy = m.canvas_t + 18.0f;
+  draw_pill(dl, ImVec2(cx, cy), std::string(hint),
+            col_rgba(8, 22, 28, 236), cyan);
+}
+
 /* ------------------------------------------------------------------ */
 /* Progressive map section overlay                                     */
 /* ------------------------------------------------------------------ */
@@ -2931,6 +3019,7 @@ void ed_render_build_drawlist(EdApp &app) {
     draw_link_arrows(m);
     draw_ghosts(m);
     draw_handles_and_selection(m);
+    draw_ref_align_overlay(m, app);
   }
   (void)floor;
 

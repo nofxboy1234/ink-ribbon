@@ -25,6 +25,7 @@ static char s_project_path[1024];
 static bool s_import_game = false;
 static int s_floor_arg = -1;
 static int s_onion_floor_arg = -1;
+static bool s_onion_ref_flag = false;
 static bool s_preview_flag = false;
 static bool s_sections_flag = false;
 static int s_sections_stage = -1;
@@ -100,6 +101,9 @@ static void app_init(void) {
       s_onion_floor_arg < (int)s_app.proj.floors.size()) {
     s_app.onion_enabled = true;
     s_app.onion_floor = s_onion_floor_arg;
+  }
+  if (s_onion_ref_flag) {
+    s_app.onion_show_ref = true;
   }
   if (s_preview_flag) {
     s_app.preview_mode = true;
@@ -187,6 +191,8 @@ sapp_desc sokol_main(int argc, char *argv[]) {
     } else if (strcmp(argv[i], "--onion") == 0 && i + 1 < argc) {
       int fl = atoi(argv[++i]);
       if (fl >= 0) s_onion_floor_arg = fl;
+    } else if (strcmp(argv[i], "--onion-ref") == 0) {
+      s_onion_ref_flag = true;
     } else if (strcmp(argv[i], "--preview") == 0) {
       s_preview_flag = true;
     } else if (strcmp(argv[i], "--sections") == 0) {

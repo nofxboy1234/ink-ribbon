@@ -72,6 +72,12 @@ struct EdApp {
   float onion_opacity = 0.42f;
   bool onion_snap = true;
   bool onion_on_top = true;
+  bool onion_show_ref = false;
+
+  /* Interactive 2-point reference alignment against the onion skin floor */
+  bool ref_align_active = false;
+  int ref_align_step = 0; /* 0 = pick point on current ref, 1 = pick matching point on onion floor */
+  Vec2 ref_align_p0;
 
   /* Contextual tool options */
   int wall_kind = EWALL_SOLID;

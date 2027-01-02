@@ -114,6 +114,8 @@ static void ed_onion_set_enabled(EdApp &app, bool on) {
 static void ed_switch_cur_floor(EdApp &app, int new_floor) {
   if (new_floor < 0 || new_floor >= (int)app.proj.floors.size()) return;
   if (app.cur_floor == new_floor) return;
+  app.ref_align_active = false;
+  app.ref_align_step = 0;
   int prev_floor = app.cur_floor;
   app.cur_floor = new_floor;
   if (app.onion_enabled && app.onion_floor == app.cur_floor) {
@@ -1890,6 +1892,8 @@ static void process_hotkeys(EdApp &app) {
       app.preview_mode = !app.preview_mode;
       if (app.preview_mode) {
         cancel_drafts(app);
+        app.ref_align_active = false;
+        app.ref_align_step = 0;
       }
     }
   }
@@ -1983,7 +1987,11 @@ static void process_hotkeys(EdApp &app) {
     }
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-    if (!app.draft_pts.empty() || app.draft_has_rect || app.link_drag_active ||
+    if (app.ref_align_active) {
+      app.ref_align_active = false;
+      app.ref_align_step = 0;
+      ed_set_status(app, "Ref Align canceled");
+    } else if (!app.draft_pts.empty() || app.draft_has_rect || app.link_drag_active ||
         app.draft_awaiting_ctrl || app.drag_mode != ED_DRAG_NONE) {
       if ((app.drag_mode == ED_DRAG_MOVE || app.drag_mode == ED_DRAG_HANDLE) &&
           !app.drag_undo_pushed) {
@@ -2185,6 +2193,13 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
   bool space_held = ImGui::IsKeyDown(ImGuiKey_Space) && !io.WantTextInput;
   bool right_clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
   bool right_released = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+  if (app.ref_align_active && right_clicked && app.canvas_hovered) {
+    app.ref_align_active = false;
+    app.ref_align_step = 0;
+    app.right_pan_candidate = false;
+    ed_set_status(app, "Ref Align canceled");
+    return;
+  }
   if (right_clicked && app.canvas_hovered) {
     app.right_pan_candidate = true;
     app.right_pan_start = Vec2{ mp.x, mp.y };
@@ -2298,6 +2313,33 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
     return;
   }
   if (panning) {
+    return;
+  }
+
+  if (app.ref_align_active) {
+    if (left_clicked) {
+      EdFloor *fl = ed_floor_by_index(app.proj, app.cur_floor);
+      if (app.ref_align_step == 0) {
+        app.ref_align_p0 = raw;
+        app.ref_align_step = 1;
+        ed_set_status(app, "Ref Align 2/2: Click the matching stairwell point on the ONION SKIN floor");
+      } else if (fl) {
+        app.proj.push_undo();
+        fl = ed_floor_by_index(app.proj, app.cur_floor);
+        if (fl) {
+          float dx = raw.x - app.ref_align_p0.x;
+          float dy = raw.y - app.ref_align_p0.y;
+          fl->ref_x += dx;
+          fl->ref_y += dy;
+          char msg[192];
+          snprintf(msg, sizeof(msg),
+                   "Aligned background image by (%.2f, %.2f) px", dx, dy);
+          ed_set_status(app, msg);
+        }
+        app.ref_align_active = false;
+        app.ref_align_step = 0;
+      }
+    }
     return;
   }
 
@@ -3831,9 +3873,33 @@ static void ui_floor_inspector(EdApp &app) {
     app.proj.push_undo();
     fl = ed_floor_by_index(app.proj, app.cur_floor);
     if (fl) {
-      fl->ref_x = 0.0f; fl->ref_y = 0.0f; fl->ref_scale = 1.0f;
+      ed_default_ref_offset(fl->ref_path, &fl->ref_x, &fl->ref_y);
+      fl->ref_scale = 1.0f;
       fl->ref_opacity = 0.45f;
     }
+  }
+  if (ImGui::Button("Align All Refs (Stairwells)", ImVec2(-1.0f, 0.0f))) {
+    app.proj.push_undo();
+    for (auto &flr : app.proj.floors) {
+      flr.ref_scale = 1.0f;
+      ed_default_ref_offset(flr.ref_path, &flr.ref_x, &flr.ref_y);
+    }
+    ed_set_status(app, "Aligned all floor background images to stairwells");
+  }
+  if (app.ref_align_active) {
+    if (ImGui::Button("Cancel Ref Align", ImVec2(-1.0f, 0.0f))) {
+      app.ref_align_active = false;
+      app.ref_align_step = 0;
+      ed_set_status(app, "Ref Align canceled");
+    }
+  } else if (ImGui::Button("Align Ref to Onion Skin (2-Click)",
+                           ImVec2(-1.0f, 0.0f))) {
+    ed_onion_set_enabled(app, true);
+    app.onion_show_ref = true;
+    fl->ref_visible = true;
+    app.ref_align_active = true;
+    app.ref_align_step = 0;
+    ed_set_status(app, "Ref Align 1/2: Click a stairwell point on the CURRENT floor image");
   }
   if (ImGui::Button("Center Camera on Floor", ImVec2(-1.0f, 0.0f))) {
     ed_ui_center_on(app, 2650.0f, 1100.0f);
@@ -3867,7 +3933,8 @@ static void ui_floor_inspector(EdApp &app) {
         if (fl) {
           fl->ref_path = full;
           fl->ref_visible = true;
-          fl->ref_x = 0.0f; fl->ref_y = 0.0f; fl->ref_scale = 1.0f;
+          ed_default_ref_offset(full, &fl->ref_x, &fl->ref_y);
+          fl->ref_scale = 1.0f;
         }
       }
     }
@@ -3900,6 +3967,7 @@ static void ui_floor_inspector(EdApp &app) {
     if (ImGui::Checkbox("Show Onion Skin [O]", &onion_on)) {
       ed_onion_set_enabled(app, onion_on);
     }
+    ImGui::Checkbox("Show Onion Ref Image", &app.onion_show_ref);
     if (floor_combo("Onion Floor", &app.onion_floor, app.proj)) {
       if (app.onion_floor != app.cur_floor) app.onion_enabled = true;
     }

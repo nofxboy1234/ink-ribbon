@@ -124,6 +124,18 @@ static inline float ed_floor_scale(const EdFloor &f) {
   return f.world_scale > 0.0f ? f.world_scale : ed_area_scale(f.area);
 }
 
+static inline void ed_default_ref_offset(const std::string &ref_path,
+                                         float *out_x, float *out_y) {
+  float x = 0.0f, y = 0.0f;
+  if (ref_path.find("RESIDENT EVIL 2_20270101101044.png") != std::string::npos) {
+    x = 0.0f; y = 4.0f;   /* B1 aligned to 1F stairwells */
+  } else if (ref_path.find("RESIDENT EVIL 2_20270101101126.png") != std::string::npos) {
+    x = -2.5f; y = 9.5f;  /* UG Upper aligned to UG Middle elevator shaft */
+  }
+  if (out_x) *out_x = x;
+  if (out_y) *out_y = y;
+}
+
 struct EdCurveCtrl {
   bool active = false;
   float cx = 0.0f;

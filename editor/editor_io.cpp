@@ -1141,8 +1141,7 @@ void ed_init_default_project(EdProject &proj) {
         "reference/claire-2nd-run-hardcore/all-floors/") + refs[i];
     f.ref_visible = true;
     f.ref_opacity = 0.45f;
-    f.ref_x = 0.0f;
-    f.ref_y = 0.0f;
+    ed_default_ref_offset(f.ref_path, &f.ref_x, &f.ref_y);
     f.ref_scale = 1.0f;
     proj.floors.push_back(f);
   }
