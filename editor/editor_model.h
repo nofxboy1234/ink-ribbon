@@ -144,6 +144,7 @@ struct EdRoom {
   bool outline_only = false;
   int color_mode = 0; /* 0=Auto, 1=Blue Completed, 2=Red Searching */
   bool auto_walls = true;
+  bool from_walls = false;
   std::vector<Vec2> poly;
   std::vector<std::vector<Vec2>> holes;
   std::vector<EdCurveCtrl> poly_curves;

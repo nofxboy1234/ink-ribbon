@@ -23,6 +23,31 @@ struct EdUnionProjectStats {
   std::vector<uint32_t> result_uids;
 };
 
+struct EdWallFace {
+  std::vector<Vec2> poly;
+  std::vector<std::vector<Vec2>> holes;
+  std::vector<EdCurveCtrl> poly_curves;
+  std::vector<uint32_t> boundary_uids;
+  double area = 0.0;
+};
+
+struct EdWallRoomSyncStats {
+  int created = 0;
+  int updated = 0;
+  int removed = 0;
+  std::vector<uint32_t> created_uids;
+};
+
+struct EdWallRoomDefaults {
+  float label_size = ED_DEFAULT_ROOM_LABEL_SIZE;
+  bool initially_revealed = true;
+  bool initially_outlined = false;
+  std::string reveal_section;
+  int reveal_order = 0;
+  bool outline_only = false;
+  int color_mode = 0;
+};
+
 namespace ed_poly_detail {
 
 static inline double signed_area(const std::vector<Vec2> &p) {
@@ -179,6 +204,1229 @@ struct VTable {
 };
 
 } /* namespace ed_poly_detail */
+
+namespace ed_wall_room_detail {
+
+using namespace ed_poly_detail;
+
+static constexpr float kWallRoomSnapTol = 1.5f;
+static constexpr int kArcSegs = 12;
+static constexpr double kMinFaceArea = 25.0;
+
+static inline bool point_in_loop(const std::vector<Vec2> &poly, float x,
+                                 float y) {
+  return ed_point_in_poly(poly, x, y);
+}
+
+static inline Vec2 quad_point(const Vec2 &p0, const Vec2 &c, const Vec2 &p1,
+                              double t) {
+  double u = 1.0 - t;
+  return Vec2{ (float)(u * u * p0.x + 2.0 * u * t * c.x + t * t * p1.x),
+               (float)(u * u * p0.y + 2.0 * u * t * c.y + t * t * p1.y) };
+}
+
+static inline std::vector<Vec2> flatten_face_outer(const EdWallFace &face,
+                                                   int segs = 12) {
+  std::vector<Vec2> out;
+  size_t n = face.poly.size();
+  if (n == 0) return out;
+  if (segs < 1) segs = 1;
+  out.reserve(n * (size_t)(segs + 1));
+  for (size_t i = 0; i < n; i++) {
+    const Vec2 &p0 = face.poly[i];
+    const Vec2 &p1 = face.poly[(i + 1) % n];
+    bool curved = i < face.poly_curves.size() && face.poly_curves[i].active;
+    if (!curved) {
+      out.push_back(p0);
+      continue;
+    }
+    Vec2 c{ face.poly_curves[i].cx, face.poly_curves[i].cy };
+    for (int s = 0; s < segs; s++) {
+      out.push_back(quad_point(p0, c, p1, (double)s / (double)segs));
+    }
+  }
+  return out;
+}
+
+static inline bool face_contains(const EdWallFace &face,
+                                 const std::vector<Vec2> &flat_outer,
+                                 float x, float y) {
+  if (!point_in_loop(flat_outer, x, y)) return false;
+  for (const auto &h : face.holes) {
+    if (point_in_loop(h, x, y)) return false;
+  }
+  return true;
+}
+
+static inline Vec2 face_interior_point(const EdWallFace &face) {
+  std::vector<Vec2> flat = flatten_face_outer(face, 16);
+  if (flat.size() < 3) return find_interior_point(face.poly, face.holes);
+  float minx = flat[0].x, maxx = flat[0].x;
+  float miny = flat[0].y, maxy = flat[0].y;
+  double area2 = 0.0, cx = 0.0, cy = 0.0;
+  for (size_t i = 0; i < flat.size(); i++) {
+    const Vec2 &p = flat[i];
+    const Vec2 &q = flat[(i + 1) % flat.size()];
+    if (p.x < minx) minx = p.x;
+    if (p.x > maxx) maxx = p.x;
+    if (p.y < miny) miny = p.y;
+    if (p.y > maxy) maxy = p.y;
+    double cr = (double)p.x * (double)q.y - (double)q.x * (double)p.y;
+    area2 += cr;
+    cx += ((double)p.x + (double)q.x) * cr;
+    cy += ((double)p.y + (double)q.y) * cr;
+  }
+  Vec2 bbox_c{ (float)((minx + maxx) * 0.5),
+               (float)((miny + maxy) * 0.5) };
+  Vec2 centroid = bbox_c;
+  if (std::fabs(area2) > 1e-6) {
+    centroid = Vec2{ (float)(cx / (3.0 * area2)),
+                     (float)(cy / (3.0 * area2)) };
+  }
+  auto inside = [&](float x, float y) {
+    return face_contains(face, flat, x, y);
+  };
+  auto min_wall_dist = [&](float x, float y) {
+    Vec2 p{ x, y };
+    double best2 = 1e30;
+    auto scan = [&](const std::vector<Vec2> &loop) {
+      size_t n = loop.size();
+      if (n < 2) return;
+      for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        double d2 = point_seg_dist2(p, loop[j], loop[i]);
+        if (d2 < best2) best2 = d2;
+      }
+    };
+    scan(flat);
+    for (const auto &h : face.holes) scan(h);
+    return (float)std::sqrt(best2 > 0.0 ? best2 : 0.0);
+  };
+  Vec2 tie_ref = bbox_c;
+  if (inside(centroid.x, centroid.y)) {
+    tie_ref = centroid;
+  } else if (inside(bbox_c.x, bbox_c.y)) {
+    tie_ref = bbox_c;
+  }
+  struct FaceCand {
+    Vec2 p;
+    float min_d;
+  };
+  std::vector<FaceCand> cands;
+  float max_min_d = -1.0f;
+  auto eval = [&](float x, float y) {
+    if (!inside(x, y)) return;
+    float d = min_wall_dist(x, y);
+    cands.push_back(FaceCand{ Vec2{ x, y }, d });
+    if (d > max_min_d) max_min_d = d;
+  };
+  eval(centroid.x, centroid.y);
+  eval(bbox_c.x, bbox_c.y);
+  const int grid = 24;
+  double bw = (double)maxx - (double)minx;
+  double bh = (double)maxy - (double)miny;
+  if (bw > 1e-6 && bh > 1e-6) {
+    for (int iy = 0; iy < grid; iy++) {
+      float y = (float)((double)miny + ((double)iy + 0.5) * bh / grid);
+      for (int ix = 0; ix < grid; ix++) {
+        float x = (float)((double)minx + ((double)ix + 0.5) * bw / grid);
+        eval(x, y);
+      }
+    }
+  }
+  if (cands.empty()) return find_interior_point(flat, face.holes);
+  Vec2 best = cands[0].p;
+  double best_tie = 1e30;
+  for (const auto &c : cands) {
+    if (c.min_d < max_min_d - 1.0f) continue;
+    double dx = (double)c.p.x - (double)tie_ref.x;
+    double dy = (double)c.p.y - (double)tie_ref.y;
+    double d2 = dx * dx + dy * dy;
+    if (d2 < best_tie) {
+      best_tie = d2;
+      best = c.p;
+    }
+  }
+  return best;
+}
+
+static inline void collect_face_samples(const EdWallFace &face,
+                                        std::vector<Vec2> &out) {
+  out.clear();
+  std::vector<Vec2> flat = flatten_face_outer(face, 12);
+  if (flat.size() < 3) return;
+  float minx = flat[0].x, maxx = flat[0].x;
+  float miny = flat[0].y, maxy = flat[0].y;
+  for (const auto &p : flat) {
+    if (p.x < minx) minx = p.x;
+    if (p.x > maxx) maxx = p.x;
+    if (p.y < miny) miny = p.y;
+    if (p.y > maxy) maxy = p.y;
+  }
+  const int grid = 12;
+  double bw = (double)maxx - (double)minx;
+  double bh = (double)maxy - (double)miny;
+  if (bw < 1e-6 || bh < 1e-6) return;
+  out.reserve((size_t)(grid * grid + 1));
+  for (int iy = 0; iy < grid; iy++) {
+    double y = (double)miny + ((double)iy + 0.5) * bh / (double)grid;
+    for (int ix = 0; ix < grid; ix++) {
+      double x = (double)minx + ((double)ix + 0.5) * bw / (double)grid;
+      if (face_contains(face, flat, (float)x, (float)y)) {
+        out.push_back(Vec2{ (float)x, (float)y });
+      }
+    }
+  }
+  if (out.empty()) {
+    Vec2 ip = face_interior_point(face);
+    out.push_back(ip);
+  }
+}
+
+struct RawSeg {
+  int u = 0;
+  int v = 0;
+  uint32_t wall_uid = 0;
+  bool is_arc = false;
+  float t_lo = 0.0f;
+  float t_hi = 0.0f;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
+struct EdgeCurve {
+  bool active = false;
+  uint32_t wall_uid = 0;
+  float t_a = 0.0f;
+  float t_b = 0.0f;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
+struct AtomicEdge {
+  int a = 0;
+  int b = 0;
+  EdgeCurve curve;
+  std::vector<uint32_t> wall_uids;
+};
+
+struct HalfStep {
+  int v_from = 0;
+  int v_to = 0;
+  bool arc = false;
+  uint32_t wall_uid = 0;
+  float t_from = 0.0f;
+  float t_to = 0.0f;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
+struct OutStep {
+  int v_from = 0;
+  int v_to = 0;
+  bool curve = false;
+  float cx = 0.0f;
+  float cy = 0.0f;
+};
+
+struct FaceCycle {
+  std::vector<int> halfs;
+  std::vector<int> verts;
+  std::vector<Vec2> pts;
+  std::vector<uint32_t> uids;
+  double area = 0.0;
+  int comp = -1;
+};
+
+struct FaceBuild {
+  EdWallFace face;
+  double outer_area = 0.0;
+  std::vector<double> hole_areas;
+  int comp = -1;
+};
+
+static inline double loop_signed_area(const std::vector<Vec2> &p) {
+  double a = 0.0;
+  size_t n = p.size();
+  if (n < 3) return 0.0;
+  for (size_t i = 0, j = n - 1; i < n; j = i++) {
+    a += (double)p[j].x * (double)p[i].y -
+         (double)p[i].x * (double)p[j].y;
+  }
+  return a * 0.5;
+}
+
+static inline void add_unique_uid(std::vector<uint32_t> &uids, uint32_t uid) {
+  if (uid == 0) return;
+  if (std::find(uids.begin(), uids.end(), uid) == uids.end()) {
+    uids.push_back(uid);
+  }
+}
+
+static inline bool vec_near(const Vec2 &a, const Vec2 &b, float tol) {
+  return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol;
+}
+
+static inline bool poly_near(const std::vector<Vec2> &a,
+                             const std::vector<Vec2> &b, float tol) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); i++) {
+    if (!vec_near(a[i], b[i], tol)) return false;
+  }
+  return true;
+}
+
+static inline bool holes_near(const std::vector<std::vector<Vec2>> &a,
+                              const std::vector<std::vector<Vec2>> &b,
+                              float tol) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); i++) {
+    if (!poly_near(a[i], b[i], tol)) return false;
+  }
+  return true;
+}
+
+static inline bool curves_near(const std::vector<EdCurveCtrl> &a,
+                               const std::vector<EdCurveCtrl> &b, float tol) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i].active != b[i].active) return false;
+    if (a[i].active &&
+        (std::fabs(a[i].cx - b[i].cx) > tol ||
+         std::fabs(a[i].cy - b[i].cy) > tol)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static inline void simplify_loop(std::vector<Vec2> &pts) {
+  bool changed = true;
+  while (changed && pts.size() > 3) {
+    changed = false;
+    size_t n = pts.size();
+    for (size_t i = 0; i < n; i++) {
+      const Vec2 &a = pts[(i + n - 1) % n];
+      const Vec2 &b = pts[i];
+      const Vec2 &c = pts[(i + 1) % n];
+      double abx = (double)b.x - (double)a.x;
+      double aby = (double)b.y - (double)a.y;
+      double bcx = (double)c.x - (double)b.x;
+      double bcy = (double)c.y - (double)b.y;
+      double lab = std::sqrt(abx * abx + aby * aby);
+      double lbc = std::sqrt(bcx * bcx + bcy * bcy);
+      if (lab < 1e-6 || lbc < 1e-6) {
+        pts.erase(pts.begin() + (long)i);
+        changed = true;
+        break;
+      }
+      double cr = abx * bcy - aby * bcx;
+      double dt = abx * bcx + aby * bcy;
+      if (std::fabs(cr) <= 1e-2 * lab * lbc && dt > 0.0) {
+        pts.erase(pts.begin() + (long)i);
+        changed = true;
+        break;
+      }
+    }
+  }
+}
+
+static inline void build_face_polygon(
+    const FaceCycle &cyc, const std::vector<HalfStep> &hsteps,
+    std::vector<OutStep> &steps_out) {
+  steps_out.clear();
+  size_t n = hsteps.size();
+  if (n == 0) return;
+
+  auto is_cont = [&](size_t i, size_t j) {
+    if (i >= n || j >= n) return false;
+    const HalfStep &a = hsteps[i];
+    const HalfStep &b = hsteps[j];
+    if (!a.arc || !b.arc) return false;
+    if (a.wall_uid != b.wall_uid) return false;
+    if (std::fabs(a.t_to - b.t_from) > 1e-3f) return false;
+    float da = a.t_to - a.t_from;
+    float db = b.t_to - b.t_from;
+    if (std::fabs(da) < 1e-9f || std::fabs(db) < 1e-9f) return false;
+    if ((da > 0.0f) != (db > 0.0f)) return false;
+    return true;
+  };
+
+  size_t start_idx = 0;
+  bool found_break = false;
+  for (size_t i = 0; i < n; i++) {
+    size_t j = (i + 1) % n;
+    if (!is_cont(i, j)) {
+      start_idx = j;
+      found_break = true;
+      break;
+    }
+  }
+  if (!found_break) start_idx = 0;
+
+  size_t k = 0;
+  while (k < n) {
+    size_t i = (start_idx + k) % n;
+    const HalfStep &hs = hsteps[i];
+    if (hs.arc) {
+      size_t len = 1;
+      while (k + len < n) {
+        size_t prev_i = (start_idx + k + len - 1) % n;
+        size_t cur_i = (start_idx + k + len) % n;
+        if (!is_cont(prev_i, cur_i)) break;
+        len++;
+      }
+      float min_t = hs.t_from < hs.t_to ? hs.t_from : hs.t_to;
+      float max_t = hs.t_from < hs.t_to ? hs.t_to : hs.t_from;
+      for (size_t m = 1; m < len; m++) {
+        const HalfStep &cur = hsteps[(start_idx + k + m) % n];
+        min_t = std::min(min_t, std::min(cur.t_from, cur.t_to));
+        max_t = std::max(max_t, std::max(cur.t_from, cur.t_to));
+      }
+      bool full = len < n && min_t <= 1e-3f && max_t >= 1.0f - 1e-3f;
+      const HalfStep &last = hsteps[(start_idx + k + len - 1) % n];
+      if (full && hs.v_from != last.v_to) {
+        OutStep st;
+        st.v_from = hs.v_from;
+        st.v_to = last.v_to;
+        st.curve = true;
+        st.cx = hs.cx;
+        st.cy = hs.cy;
+        steps_out.push_back(st);
+        k += len;
+        continue;
+      }
+    }
+    OutStep st;
+    st.v_from = hs.v_from;
+    st.v_to = hs.v_to;
+    st.curve = false;
+    steps_out.push_back(st);
+    k++;
+  }
+  (void)cyc;
+}
+
+static inline bool build_wall_faces(const EdProject &proj, int floor,
+                                    std::vector<EdWallFace> &out_faces) {
+  out_faces.clear();
+  VTable vt;
+  std::vector<RawSeg> segs;
+
+  auto add_seg = [&](const Vec2 &p0, const Vec2 &p1, const RawSeg &meta) {
+    int u = vt.get(p0, kWallRoomSnapTol);
+    int v = vt.get(p1, kWallRoomSnapTol);
+    if (u == v) return;
+    RawSeg s = meta;
+    s.u = u;
+    s.v = v;
+    segs.push_back(s);
+  };
+
+  for (const auto &w : proj.walls) {
+    if (w.floor != floor) continue;
+    if (w.kind == EWALL_DECOR) continue;
+    if (w.kind == EWALL_ARC) {
+      Vec2 p0{ w.x0, w.y0 };
+      Vec2 c{ w.cx, w.cy };
+      Vec2 p1{ w.x1, w.y1 };
+      Vec2 prev = p0;
+      for (int i = 0; i < kArcSegs; i++) {
+        float t0 = (float)i / (float)kArcSegs;
+        float t1 = (float)(i + 1) / (float)kArcSegs;
+        Vec2 q = quad_point(p0, c, p1, (double)t1);
+        RawSeg meta;
+        meta.wall_uid = w.uid;
+        meta.is_arc = true;
+        meta.t_lo = t0;
+        meta.t_hi = t1;
+        meta.cx = w.cx;
+        meta.cy = w.cy;
+        add_seg(prev, q, meta);
+        prev = q;
+      }
+    } else {
+      RawSeg meta;
+      meta.wall_uid = w.uid;
+      add_seg(Vec2{ w.x0, w.y0 }, Vec2{ w.x1, w.y1 }, meta);
+    }
+  }
+  for (const auto &d : proj.doors) {
+    if (d.floor != floor) continue;
+    float half = (d.width + 4.0f) * 0.5f;
+    if (half <= 0.0f) continue;
+    Vec2 p0, p1;
+    if (d.horizontal) {
+      p0 = Vec2{ d.x - half, d.y };
+      p1 = Vec2{ d.x + half, d.y };
+    } else {
+      p0 = Vec2{ d.x, d.y - half };
+      p1 = Vec2{ d.x, d.y + half };
+    }
+    RawSeg meta;
+    meta.wall_uid = d.uid;
+    add_seg(p0, p1, meta);
+  }
+  if (segs.empty()) return false;
+
+  /* Snap T-junction endpoints onto the segment interior they touch. */
+  for (int pass = 0; pass < 2; pass++) {
+    bool any = false;
+    std::vector<Vec2> moved = vt.pts;
+    std::vector<char> has_move(vt.pts.size(), 0);
+    for (size_t vid = 0; vid < vt.pts.size(); vid++) {
+      Vec2 P = vt.pts[vid];
+      double best_d2 = (double)kWallRoomSnapTol * (double)kWallRoomSnapTol;
+      Vec2 best_q = P;
+      bool found = false;
+      for (const auto &s : segs) {
+        if (s.u == (int)vid || s.v == (int)vid) continue;
+        const Vec2 &A = vt.pts[(size_t)s.u];
+        const Vec2 &B = vt.pts[(size_t)s.v];
+        double rx = (double)B.x - (double)A.x;
+        double ry = (double)B.y - (double)A.y;
+        double len2 = rx * rx + ry * ry;
+        if (len2 < 1e-9) continue;
+        double t = (((double)P.x - (double)A.x) * rx +
+                    ((double)P.y - (double)A.y) * ry) / len2;
+        if (t <= 1e-4 || t >= 1.0 - 1e-4) continue;
+        double qx = (double)A.x + rx * t;
+        double qy = (double)A.y + ry * t;
+        double dx = (double)P.x - qx;
+        double dy = (double)P.y - qy;
+        double d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) {
+          best_d2 = d2;
+          best_q = Vec2{ (float)qx, (float)qy };
+          found = true;
+        }
+      }
+      if (found) {
+        moved[vid] = best_q;
+        has_move[vid] = 1;
+        any = true;
+      }
+    }
+    if (!any) break;
+    for (size_t i = 0; i < moved.size(); i++) {
+      if (has_move[i]) vt.pts[i] = moved[i];
+    }
+  }
+
+  std::vector<std::vector<std::pair<double, int>>> splits(segs.size());
+  for (size_t i = 0; i < segs.size(); i++) {
+    splits[i].push_back(std::make_pair(0.0, segs[i].u));
+    splits[i].push_back(std::make_pair(1.0, segs[i].v));
+  }
+
+  auto add_t_split = [&](size_t host_idx, const Vec2 &P, int pvid) {
+    const RawSeg &hs = segs[host_idx];
+    if (hs.u == pvid || hs.v == pvid) return;
+    const Vec2 &A = vt.pts[(size_t)hs.u];
+    const Vec2 &B = vt.pts[(size_t)hs.v];
+    double rx = (double)B.x - (double)A.x;
+    double ry = (double)B.y - (double)A.y;
+    double len2 = rx * rx + ry * ry;
+    if (len2 < 1e-9) return;
+    double t = (((double)P.x - (double)A.x) * rx +
+                ((double)P.y - (double)A.y) * ry) / len2;
+    if (t <= 1e-4 || t >= 1.0 - 1e-4) return;
+    double qx = (double)A.x + rx * t;
+    double qy = (double)A.y + ry * t;
+    double dx = (double)P.x - qx;
+    double dy = (double)P.y - qy;
+    if (dx * dx + dy * dy <=
+        (double)kWallRoomSnapTol * (double)kWallRoomSnapTol) {
+      splits[host_idx].push_back(std::make_pair(t, pvid));
+    }
+  };
+
+  for (size_t i = 0; i < segs.size(); i++) {
+    for (size_t j = i + 1; j < segs.size(); j++) {
+      const Vec2 &A = vt.pts[(size_t)segs[i].u];
+      const Vec2 &B = vt.pts[(size_t)segs[i].v];
+      const Vec2 &C = vt.pts[(size_t)segs[j].u];
+      const Vec2 &D = vt.pts[(size_t)segs[j].v];
+      double rx = (double)B.x - (double)A.x;
+      double ry = (double)B.y - (double)A.y;
+      double sx = (double)D.x - (double)C.x;
+      double sy = (double)D.y - (double)C.y;
+      double rlen = std::sqrt(rx * rx + ry * ry);
+      double slen = std::sqrt(sx * sx + sy * sy);
+      if (rlen > 1e-9 && slen > 1e-9) {
+        double denom = rx * sy - ry * sx;
+        if (std::fabs(denom) > 1e-7 * rlen * slen) {
+          double acx = (double)C.x - (double)A.x;
+          double acy = (double)C.y - (double)A.y;
+          double t = (acx * sy - acy * sx) / denom;
+          double u = (acx * ry - acy * rx) / denom;
+          if (t > 1e-5 && t < 1.0 - 1e-5 &&
+              u > 1e-5 && u < 1.0 - 1e-5) {
+            Vec2 q{ (float)((double)A.x + rx * t),
+                    (float)((double)A.y + ry * t) };
+            int qvid = vt.get(q, kWallRoomSnapTol);
+            splits[i].push_back(std::make_pair(t, qvid));
+            splits[j].push_back(std::make_pair(u, qvid));
+          }
+        }
+      }
+      add_t_split(i, vt.pts[(size_t)segs[j].u], segs[j].u);
+      add_t_split(i, vt.pts[(size_t)segs[j].v], segs[j].v);
+      add_t_split(j, vt.pts[(size_t)segs[i].u], segs[i].u);
+      add_t_split(j, vt.pts[(size_t)segs[i].v], segs[i].v);
+    }
+  }
+
+  std::vector<AtomicEdge> edges;
+  std::set<std::pair<int, int>> edge_seen;
+  for (size_t si = 0; si < segs.size(); si++) {
+    const RawSeg &seg = segs[si];
+    auto &sp = splits[si];
+    std::sort(sp.begin(), sp.end(),
+              [](const std::pair<double, int> &a,
+                 const std::pair<double, int> &b) {
+                if (std::fabs(a.first - b.first) > 1e-12) {
+                  return a.first < b.first;
+                }
+                return a.second < b.second;
+              });
+    std::vector<std::pair<double, int>> uniq;
+    uniq.reserve(sp.size());
+    for (const auto &entry : sp) {
+      double t = entry.first;
+      if (t < 0.0) t = 0.0;
+      if (t > 1.0) t = 1.0;
+      if (!uniq.empty()) {
+        if (uniq.back().second == entry.second) continue;
+        if (std::fabs(uniq.back().first - t) < 1e-9) continue;
+      }
+      uniq.push_back(std::make_pair(t, entry.second));
+    }
+    if (uniq.size() < 2) continue;
+    for (size_t k = 0; k + 1 < uniq.size(); k++) {
+      double ta = uniq[k].first;
+      double tb = uniq[k + 1].first;
+      int va = uniq[k].second;
+      int vb = uniq[k + 1].second;
+      if (va == vb) continue;
+      const Vec2 &pa = vt.pts[(size_t)va];
+      const Vec2 &pb = vt.pts[(size_t)vb];
+      double ddx = (double)pb.x - (double)pa.x;
+      double ddy = (double)pb.y - (double)pa.y;
+      if (ddx * ddx + ddy * ddy < 1e-8) continue;
+      int a = std::min(va, vb);
+      int b = std::max(va, vb);
+      auto key = std::make_pair(a, b);
+      EdgeCurve ec;
+      if (seg.is_arc) {
+        ec.active = true;
+        ec.wall_uid = seg.wall_uid;
+        float ga = seg.t_lo + (seg.t_hi - seg.t_lo) * (float)ta;
+        float gb = seg.t_lo + (seg.t_hi - seg.t_lo) * (float)tb;
+        if (va == a) {
+          ec.t_a = ga;
+          ec.t_b = gb;
+        } else {
+          ec.t_a = gb;
+          ec.t_b = ga;
+        }
+        ec.cx = seg.cx;
+        ec.cy = seg.cy;
+      }
+      if (edge_seen.insert(key).second) {
+        AtomicEdge ae;
+        ae.a = a;
+        ae.b = b;
+        ae.curve = ec;
+        add_unique_uid(ae.wall_uids, seg.wall_uid);
+        edges.push_back(std::move(ae));
+      } else {
+        for (auto &ae : edges) {
+          if (ae.a == a && ae.b == b) {
+            add_unique_uid(ae.wall_uids, seg.wall_uid);
+            if (ec.active && !ae.curve.active) {
+              ae.curve = ec;
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (edges.empty()) return false;
+
+  /* Iterative Tarjan bridge finding on the undirected multigraph. */
+  size_t V = vt.pts.size();
+  size_t E = edges.size();
+  struct AdjEdge {
+    int to;
+    int eid;
+  };
+  std::vector<std::vector<AdjEdge>> adj(V);
+  for (size_t ei = 0; ei < E; ei++) {
+    int a = edges[ei].a;
+    int b = edges[ei].b;
+    adj[(size_t)a].push_back(AdjEdge{ b, (int)ei });
+    adj[(size_t)b].push_back(AdjEdge{ a, (int)ei });
+  }
+  std::vector<int> tin(V, -1);
+  std::vector<int> low(V, 0);
+  std::vector<int> parent_edge(V, -1);
+  std::vector<int> parent_vert(V, -1);
+  std::vector<size_t> iter(V, 0);
+  std::vector<char> is_bridge(E, 0);
+  int timer = 0;
+  for (size_t root = 0; root < V; root++) {
+    if (tin[root] != -1) continue;
+    if (adj[root].empty()) continue;
+    tin[root] = low[root] = timer++;
+    std::vector<int> stack;
+    stack.push_back((int)root);
+    while (!stack.empty()) {
+      int v = stack.back();
+      if (iter[(size_t)v] < adj[(size_t)v].size()) {
+        AdjEdge ae = adj[(size_t)v][iter[(size_t)v]++];
+        if (ae.eid == parent_edge[(size_t)v]) continue;
+        if (tin[(size_t)ae.to] == -1) {
+          parent_edge[(size_t)ae.to] = ae.eid;
+          parent_vert[(size_t)ae.to] = v;
+          tin[(size_t)ae.to] = low[(size_t)ae.to] = timer++;
+          stack.push_back(ae.to);
+        } else {
+          int to = ae.to;
+          if (tin[(size_t)to] < low[(size_t)v]) {
+            low[(size_t)v] = tin[(size_t)to];
+          }
+        }
+      } else {
+        stack.pop_back();
+        int p = parent_vert[(size_t)v];
+        if (p >= 0) {
+          if (low[(size_t)v] < low[(size_t)p]) {
+            low[(size_t)p] = low[(size_t)v];
+          }
+          if (low[(size_t)v] > tin[(size_t)p]) {
+            is_bridge[(size_t)parent_edge[(size_t)v]] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<AtomicEdge> kedges;
+  kedges.reserve(E);
+  for (size_t ei = 0; ei < E; ei++) {
+    if (!is_bridge[ei]) kedges.push_back(edges[ei]);
+  }
+  if (kedges.empty()) return false;
+
+  size_t K = kedges.size();
+  std::vector<int> h_from(2 * K), h_to(2 * K);
+  std::vector<std::vector<int>> out_half(V);
+  for (size_t ki = 0; ki < K; ki++) {
+    int a = kedges[ki].a;
+    int b = kedges[ki].b;
+    int h0 = (int)(2 * ki);
+    int h1 = h0 + 1;
+    h_from[(size_t)h0] = a;
+    h_to[(size_t)h0] = b;
+    h_from[(size_t)h1] = b;
+    h_to[(size_t)h1] = a;
+    out_half[(size_t)a].push_back(h0);
+    out_half[(size_t)b].push_back(h1);
+  }
+  for (size_t v = 0; v < V; v++) {
+    auto &lst = out_half[v];
+    std::sort(lst.begin(), lst.end(), [&](int h1, int h2) {
+      Vec2 d1{ vt.pts[(size_t)h_to[(size_t)h1]].x -
+                   vt.pts[(size_t)h_from[(size_t)h1]].x,
+               vt.pts[(size_t)h_to[(size_t)h1]].y -
+                   vt.pts[(size_t)h_from[(size_t)h1]].y };
+      Vec2 d2{ vt.pts[(size_t)h_to[(size_t)h2]].x -
+                   vt.pts[(size_t)h_from[(size_t)h2]].x,
+               vt.pts[(size_t)h_to[(size_t)h2]].y -
+                   vt.pts[(size_t)h_from[(size_t)h2]].y };
+      double a1 = std::atan2((double)d1.y, (double)d1.x);
+      double a2 = std::atan2((double)d2.y, (double)d2.x);
+      if (std::fabs(a1 - a2) > 1e-12) return a1 < a2;
+      return h1 < h2;
+    });
+  }
+  std::vector<int> pos_in_out(2 * K, -1);
+  for (size_t v = 0; v < V; v++) {
+    for (size_t i = 0; i < out_half[v].size(); i++) {
+      pos_in_out[(size_t)out_half[v][i]] = (int)i;
+    }
+  }
+  std::vector<int> next_half(2 * K, -1);
+  for (size_t h = 0; h < 2 * K; h++) {
+    int v = h_to[h];
+    int twin = (int)(h ^ 1u);
+    size_t deg = out_half[(size_t)v].size();
+    if (deg == 0) continue;
+    int pos = pos_in_out[(size_t)twin];
+    int pred = (pos - 1 + (int)deg) % (int)deg;
+    next_half[h] = out_half[(size_t)v][(size_t)pred];
+  }
+
+  /* Connected component ids on the bridge-pruned graph. */
+  std::vector<int> comp(V, -1);
+  int ncomp = 0;
+  for (size_t start = 0; start < V; start++) {
+    if (out_half[start].empty() || comp[start] != -1) continue;
+    std::vector<int> stack;
+    stack.push_back((int)start);
+    comp[start] = ncomp;
+    while (!stack.empty()) {
+      int v = stack.back();
+      stack.pop_back();
+      for (int h : out_half[(size_t)v]) {
+        int to = h_to[(size_t)h];
+        if (comp[(size_t)to] == -1) {
+          comp[(size_t)to] = ncomp;
+          stack.push_back(to);
+        }
+      }
+    }
+    ncomp++;
+  }
+
+  std::vector<char> visited(2 * K, 0);
+  std::vector<FaceCycle> cycles;
+  for (size_t h0 = 0; h0 < 2 * K; h0++) {
+    if (visited[h0]) continue;
+    FaceCycle cyc;
+    int cur = (int)h0;
+    size_t guard = 0;
+    bool ok = true;
+    while (!visited[(size_t)cur]) {
+      if (guard++ > 2 * K + 2) {
+        ok = false;
+        break;
+      }
+      visited[(size_t)cur] = 1;
+      cyc.halfs.push_back(cur);
+      int vf = h_from[(size_t)cur];
+      cyc.verts.push_back(vf);
+      cyc.pts.push_back(vt.pts[(size_t)vf]);
+      cur = next_half[(size_t)cur];
+      if (cur < 0) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok || cur != (int)h0 || cyc.verts.size() < 3) continue;
+    cyc.area = loop_signed_area(cyc.pts);
+    cyc.comp = comp[(size_t)cyc.verts[0]];
+    if (std::fabs(cyc.area) <= kMinFaceArea) continue;
+    for (int h : cyc.halfs) {
+      const AtomicEdge &ke = kedges[(size_t)(h / 2)];
+      for (uint32_t u : ke.wall_uids) add_unique_uid(cyc.uids, u);
+    }
+    cycles.push_back(std::move(cyc));
+  }
+  if (cycles.empty()) return false;
+
+  struct HoleCand {
+    std::vector<Vec2> pts;
+    std::vector<uint32_t> uids;
+    double area = 0.0;
+    int comp = -1;
+  };
+  std::vector<FaceCycle> pos_cycles;
+  std::vector<HoleCand> hole_cands;
+  for (auto &cyc : cycles) {
+    if (cyc.area > kMinFaceArea) {
+      pos_cycles.push_back(std::move(cyc));
+    } else if (cyc.area < -kMinFaceArea) {
+      HoleCand hc;
+      hc.pts = std::move(cyc.pts);
+      hc.uids = std::move(cyc.uids);
+      hc.area = cyc.area;
+      hc.comp = cyc.comp;
+      simplify_loop(hc.pts);
+      hole_cands.push_back(std::move(hc));
+    }
+  }
+  if (pos_cycles.empty()) return false;
+
+  std::vector<FaceBuild> builds;
+  builds.reserve(pos_cycles.size());
+  for (const auto &cyc : pos_cycles) {
+    std::vector<HalfStep> hsteps;
+    hsteps.reserve(cyc.halfs.size());
+    for (int h : cyc.halfs) {
+      HalfStep hs;
+      hs.v_from = h_from[(size_t)h];
+      hs.v_to = h_to[(size_t)h];
+      const EdgeCurve &ec = kedges[(size_t)(h / 2)].curve;
+      if (ec.active) {
+        int vf = hs.v_from;
+        hs.arc = true;
+        hs.wall_uid = ec.wall_uid;
+        if (vf == kedges[(size_t)(h / 2)].a) {
+          hs.t_from = ec.t_a;
+          hs.t_to = ec.t_b;
+        } else {
+          hs.t_from = ec.t_b;
+          hs.t_to = ec.t_a;
+        }
+        hs.cx = ec.cx;
+        hs.cy = ec.cy;
+      }
+      hsteps.push_back(hs);
+    }
+    std::vector<OutStep> steps;
+    build_face_polygon(cyc, hsteps, steps);
+    if (steps.size() < 3) continue;
+    FaceBuild fb;
+    fb.outer_area = cyc.area;
+    fb.comp = cyc.comp;
+    fb.face.boundary_uids = cyc.uids;
+    size_t sn = steps.size();
+    fb.face.poly.reserve(sn);
+    fb.face.poly_curves.reserve(sn);
+    for (const auto &st : steps) {
+      fb.face.poly.push_back(vt.pts[(size_t)st.v_from]);
+      EdCurveCtrl ctrl;
+      if (st.curve) {
+        ctrl.active = true;
+        ctrl.cx = st.cx;
+        ctrl.cy = st.cy;
+      }
+      fb.face.poly_curves.push_back(ctrl);
+    }
+    /* Merge collinear consecutive straight edges. */
+    bool changed = true;
+    while (changed && fb.face.poly.size() > 3) {
+      changed = false;
+      size_t n = fb.face.poly.size();
+      if (fb.face.poly_curves.size() < n) fb.face.poly_curves.resize(n);
+      for (size_t i = 0; i < n; i++) {
+        size_t prev = (i + n - 1) % n;
+        size_t next = (i + 1) % n;
+        if (i < fb.face.poly_curves.size() &&
+            fb.face.poly_curves[i].active) {
+          continue;
+        }
+        if (prev < fb.face.poly_curves.size() &&
+            fb.face.poly_curves[prev].active) {
+          continue;
+        }
+        const Vec2 &a = fb.face.poly[prev];
+        const Vec2 &b = fb.face.poly[i];
+        const Vec2 &c = fb.face.poly[next];
+        double abx = (double)b.x - (double)a.x;
+        double aby = (double)b.y - (double)a.y;
+        double bcx = (double)c.x - (double)b.x;
+        double bcy = (double)c.y - (double)b.y;
+        double lab = std::sqrt(abx * abx + aby * aby);
+        double lbc = std::sqrt(bcx * bcx + bcy * bcy);
+        if (lab < 1e-6 || lbc < 1e-6) {
+          fb.face.poly.erase(fb.face.poly.begin() + (long)i);
+          if (i < fb.face.poly_curves.size()) {
+            fb.face.poly_curves.erase(fb.face.poly_curves.begin() + (long)i);
+          }
+          changed = true;
+          break;
+        }
+        double cr = abx * bcy - aby * bcx;
+        double dt = abx * bcx + aby * bcy;
+        if (std::fabs(cr) <= 1e-2 * lab * lbc && dt > 0.0) {
+          fb.face.poly.erase(fb.face.poly.begin() + (long)i);
+          if (i < fb.face.poly_curves.size()) {
+            fb.face.poly_curves.erase(fb.face.poly_curves.begin() + (long)i);
+          }
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (fb.face.poly.size() < 3) continue;
+    fb.face.poly_curves.resize(fb.face.poly.size());
+    builds.push_back(std::move(fb));
+  }
+  if (builds.empty()) return false;
+
+  /* Assign negative outer loops as holes to the smallest enclosing face. */
+  for (const auto &hc : hole_cands) {
+    if (hc.pts.size() < 3) continue;
+    Vec2 sample = hc.pts[0];
+    int best = -1;
+    double best_area = 1e30;
+    for (size_t bi = 0; bi < builds.size(); bi++) {
+      const FaceBuild &fb = builds[bi];
+      if (fb.comp == hc.comp) continue;
+      if (fb.outer_area >= best_area) continue;
+      if (!point_in_loop(fb.face.poly, sample.x, sample.y)) continue;
+      best_area = fb.outer_area;
+      best = (int)bi;
+    }
+    if (best >= 0) {
+      builds[(size_t)best].face.holes.push_back(hc.pts);
+      builds[(size_t)best].hole_areas.push_back(std::fabs(hc.area));
+      for (uint32_t u : hc.uids) {
+        add_unique_uid(builds[(size_t)best].face.boundary_uids, u);
+      }
+    }
+  }
+
+  std::vector<FaceBuild> filtered;
+  filtered.reserve(builds.size());
+  for (auto &fb : builds) {
+    double net = fb.outer_area;
+    for (double ha : fb.hole_areas) net -= ha;
+    if (net < kMinFaceArea) continue;
+    fb.face.area = net;
+    filtered.push_back(std::move(fb));
+  }
+  if (filtered.empty()) return false;
+  std::sort(filtered.begin(), filtered.end(),
+            [](const FaceBuild &a, const FaceBuild &b) {
+              if (std::fabs(a.outer_area - b.outer_area) > 1e-6) {
+                return a.outer_area > b.outer_area;
+              }
+              return a.face.poly.size() < b.face.poly.size();
+            });
+  out_faces.reserve(filtered.size());
+  for (auto &fb : filtered) out_faces.push_back(std::move(fb.face));
+  return !out_faces.empty();
+}
+
+} /* namespace ed_wall_room_detail */
+
+static inline bool ed_detect_wall_faces(const EdProject &proj, int floor,
+                                        std::vector<EdWallFace> &out_faces) {
+  return ed_wall_room_detail::build_wall_faces(proj, floor, out_faces);
+}
+
+static inline bool ed_sync_wall_rooms(
+    EdProject &proj, int floor, const EdWallRoomDefaults &defaults,
+    EdWallRoomSyncStats *stats = nullptr,
+    const std::vector<uint32_t> *touched_uids = nullptr) {
+  using namespace ed_poly_detail;
+  using namespace ed_wall_room_detail;
+  if (stats) *stats = EdWallRoomSyncStats{};
+  std::vector<EdWallFace> faces;
+  ed_detect_wall_faces(proj, floor, faces);
+
+  std::vector<const EdRoom *> manual_rooms;
+  for (const auto &r : proj.rooms) {
+    if (r.floor == floor && !r.from_walls) manual_rooms.push_back(&r);
+  }
+
+  std::vector<Vec2> samples;
+  std::vector<EdWallFace> candidates;
+  candidates.reserve(faces.size());
+  for (auto &face : faces) {
+    if (!manual_rooms.empty()) {
+      collect_face_samples(face, samples);
+      int covered = 0;
+      int count = 0;
+      for (size_t si = 0; si < samples.size(); si++) {
+        bool inside_any = false;
+        for (const EdRoom *mr : manual_rooms) {
+          if (ed_room_contains(*mr, samples[si].x, samples[si].y)) {
+            inside_any = true;
+            break;
+          }
+        }
+        if (inside_any) covered++;
+        count++;
+      }
+      if (count > 0 && covered * 100 >= count * 60) continue;
+    }
+    candidates.push_back(std::move(face));
+  }
+
+  std::vector<uint32_t> old_uids;
+  std::vector<const EdRoom *> old_refs;
+  for (const auto &r : proj.rooms) {
+    if (r.floor == floor && r.from_walls) {
+      old_uids.push_back(r.uid);
+      old_refs.push_back(&r);
+    }
+  }
+  size_t nf = candidates.size();
+  size_t no = old_uids.size();
+
+  struct MatchCand {
+    double overlap;
+    size_t face_idx;
+    size_t room_idx;
+  };
+  std::vector<MatchCand> match_cands;
+  if (nf > 0 && no > 0) {
+    std::vector<std::vector<Vec2>> face_samples(nf);
+    std::vector<std::vector<Vec2>> face_flats(nf);
+    for (size_t fi = 0; fi < nf; fi++) {
+      collect_face_samples(candidates[fi], face_samples[fi]);
+      face_flats[fi] = flatten_face_outer(candidates[fi], 12);
+    }
+    std::vector<std::vector<Vec2>> old_samples(no);
+    std::vector<double> old_areas(no, 0.0);
+    for (size_t ri = 0; ri < no; ri++) {
+      EdWallFace of;
+      of.poly = old_refs[ri]->poly;
+      of.holes = old_refs[ri]->holes;
+      of.poly_curves = old_refs[ri]->poly_curves;
+      collect_face_samples(of, old_samples[ri]);
+      double area = std::fabs(loop_signed_area(of.poly));
+      for (const auto &h : of.holes) {
+        area -= std::fabs(loop_signed_area(h));
+      }
+      old_areas[ri] = area > 0.0 ? area : 0.0;
+    }
+    for (size_t fi = 0; fi < nf; fi++) {
+      for (size_t ri = 0; ri < no; ri++) {
+        const EdRoom *old = old_refs[ri];
+        int face_hits = 0;
+        for (const auto &pt : face_samples[fi]) {
+          if (ed_room_contains(*old, pt.x, pt.y)) face_hits++;
+        }
+        double s1 = 0.0;
+        if (!face_samples[fi].empty()) {
+          s1 = candidates[fi].area * (double)face_hits /
+               (double)face_samples[fi].size();
+        }
+        int old_hits = 0;
+        for (const auto &pt : old_samples[ri]) {
+          if (face_contains(candidates[fi], face_flats[fi], pt.x, pt.y)) {
+            old_hits++;
+          }
+        }
+        double s2 = 0.0;
+        if (!old_samples[ri].empty()) {
+          s2 = old_areas[ri] * (double)old_hits /
+               (double)old_samples[ri].size();
+        }
+        double overlap = std::max(s1, s2);
+        if (overlap > 1e-3) {
+          match_cands.push_back(MatchCand{ overlap, fi, ri });
+        }
+      }
+    }
+  }
+  std::sort(match_cands.begin(), match_cands.end(),
+            [](const MatchCand &a, const MatchCand &b) {
+              if (std::fabs(a.overlap - b.overlap) > 1e-6) {
+                return a.overlap > b.overlap;
+              }
+              if (a.face_idx != b.face_idx) return a.face_idx < b.face_idx;
+              return a.room_idx < b.room_idx;
+            });
+  std::vector<int> face_match(nf, -1);
+  std::vector<int> room_match(no, -1);
+  for (const auto &mc : match_cands) {
+    if (face_match[mc.face_idx] != -1) continue;
+    if (room_match[mc.room_idx] != -1) continue;
+    face_match[mc.face_idx] = (int)mc.room_idx;
+    room_match[mc.room_idx] = (int)mc.face_idx;
+  }
+
+  for (size_t fi = 0; fi < nf; fi++) {
+    EdWallFace &face = candidates[fi];
+    if (face_match[fi] >= 0) {
+      uint32_t uid = old_uids[(size_t)face_match[fi]];
+      EdRoom *room = nullptr;
+      for (auto &r : proj.rooms) {
+        if (r.uid == uid) {
+          room = &r;
+          break;
+        }
+      }
+      if (room) {
+        bool changed = false;
+        const float tol = 1e-3f;
+        if (!poly_near(room->poly, face.poly, tol)) changed = true;
+        if (!holes_near(room->holes, face.holes, tol)) changed = true;
+        if (!curves_near(room->poly_curves, face.poly_curves, tol)) {
+          changed = true;
+        }
+        if (room->auto_walls) changed = true;
+        room->poly = face.poly;
+        room->holes = face.holes;
+        room->poly_curves = face.poly_curves;
+        room->auto_walls = false;
+        if (!ed_room_contains(*room, room->label_x, room->label_y)) {
+          Vec2 ip = face_interior_point(face);
+          if (std::fabs(room->label_x - ip.x) > tol ||
+              std::fabs(room->label_y - ip.y) > tol) {
+            changed = true;
+          }
+          room->label_x = ip.x;
+          room->label_y = ip.y;
+        }
+        if (changed && stats) stats->updated++;
+      }
+    } else {
+      if (touched_uids) {
+        bool touched = false;
+        for (uint32_t u : face.boundary_uids) {
+          if (std::find(touched_uids->begin(), touched_uids->end(), u) !=
+              touched_uids->end()) {
+            touched = true;
+            break;
+          }
+        }
+        if (!touched) continue;
+      }
+      EdRoom nr;
+      nr.uid = proj.alloc_uid();
+      nr.floor = floor;
+      nr.name = "Room " + std::to_string(proj.rooms.size() + 1);
+      nr.label = nr.name;
+      Vec2 ip = face_interior_point(face);
+      nr.label_x = ip.x;
+      nr.label_y = ip.y;
+      nr.label_size = defaults.label_size > 0.5f
+                          ? defaults.label_size
+                          : ED_DEFAULT_ROOM_LABEL_SIZE;
+      nr.initially_revealed = defaults.initially_revealed;
+      nr.initially_outlined = defaults.initially_outlined;
+      nr.reveal_section = defaults.reveal_section;
+      nr.reveal_order = defaults.reveal_order;
+      nr.outline_only = defaults.outline_only;
+      nr.color_mode = defaults.color_mode;
+      nr.auto_walls = false;
+      nr.from_walls = true;
+      nr.poly = face.poly;
+      nr.holes = face.holes;
+      nr.poly_curves = face.poly_curves;
+      uint32_t nu = nr.uid;
+      proj.rooms.push_back(std::move(nr));
+      if (stats) {
+        stats->created++;
+        stats->created_uids.push_back(nu);
+      }
+    }
+  }
+
+  std::vector<uint32_t> removed_uids;
+  for (size_t ri = 0; ri < no; ri++) {
+    if (room_match[ri] == -1) removed_uids.push_back(old_uids[ri]);
+  }
+  if (!removed_uids.empty()) {
+    for (uint32_t ruid : removed_uids) {
+      proj.rooms.erase(
+          std::remove_if(proj.rooms.begin(), proj.rooms.end(),
+                         [&](const EdRoom &r) { return r.uid == ruid; }),
+          proj.rooms.end());
+      for (size_t li = 0; li < proj.links.size();) {
+        const EdLink &l = proj.links[li];
+        if (l.uid == ruid || l.from_uid == ruid || l.to_uid == ruid) {
+          proj.links.erase(proj.links.begin() + (long)li);
+        } else {
+          li++;
+        }
+      }
+      if (stats) stats->removed++;
+    }
+  }
+  if (stats) {
+    return stats->created > 0 || stats->updated > 0 || stats->removed > 0;
+  }
+  return nf > 0 || !removed_uids.empty();
+}
 
 static inline bool ed_union_rooms(const std::vector<const EdRoom *> &inputs,
                                   std::vector<EdUnionResult> &out_islands) {

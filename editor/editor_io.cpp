@@ -177,6 +177,7 @@ bool ed_save_json(const EdProject &proj, const char *path) {
     jw_kv_bool(f, "outline_only", o.outline_only, 3, true);
     jw_kv_int(f, "color_mode", o.color_mode, 3, true);
     jw_kv_bool(f, "auto_walls", o.auto_walls, 3, true);
+    jw_kv_bool(f, "from_walls", o.from_walls, 3, true);
     jw_key(f, "poly", 3);
     jw_vec_array(f, o.poly);
     fputs(",\n", f);
@@ -802,6 +803,7 @@ bool ed_load_json(EdProject &proj, const char *path) {
         o.outline_only = j_bool(&v, "outline_only", false);
         o.color_mode = j_int(&v, "color_mode", 0);
         o.auto_walls = j_bool(&v, "auto_walls", true);
+        o.from_walls = j_bool(&v, "from_walls", false);
         o.poly = j_poly(v.get("poly"));
         if (const JVal *curves = v.get("poly_curves")) {
           if (curves->type == JVal::J_ARR) {

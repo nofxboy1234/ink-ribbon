@@ -271,6 +271,7 @@ static void cancel_drafts(EdApp &app) {
   app.draft_curves.clear();
   app.draft_awaiting_ctrl = false;
   app.draft_closing_curve = false;
+  app.wall_chain_segments = 0;
   app.draft_has_rect = false;
   app.door_ghost_valid = false;
   app.link_drag_active = false;
@@ -1186,6 +1187,74 @@ static Vec2 poly_centroid(const std::vector<Vec2> &pts) {
                (float)(sy / (double)pts.size()) };
 }
 
+static EdWallRoomDefaults wall_room_defaults(const EdApp &app) {
+  EdWallRoomDefaults defs;
+  defs.label_size = app.new_room_label_size > 0.5f
+                        ? app.new_room_label_size
+                        : ED_DEFAULT_ROOM_LABEL_SIZE;
+  defs.initially_revealed = app.new_room_initially_revealed;
+  defs.initially_outlined = app.new_room_initially_outlined;
+  defs.reveal_section = app.new_room_reveal_section;
+  defs.reveal_order = app.new_room_reveal_order;
+  defs.outline_only = app.new_room_outline_only;
+  defs.color_mode = app.new_room_color;
+  return defs;
+}
+
+static bool sync_wall_rooms_for_floor(EdApp &app, int floor,
+                                      EdWallRoomSyncStats *out_stats = nullptr,
+                                      const std::vector<uint32_t> *touched_uids =
+                                          nullptr) {
+  if (floor < 0 || floor >= (int)app.proj.floors.size()) return false;
+  EdWallRoomDefaults defs = wall_room_defaults(app);
+  EdWallRoomSyncStats local;
+  bool changed = ed_sync_wall_rooms(app.proj, floor, defs,
+                                    out_stats ? out_stats : &local,
+                                    touched_uids);
+  int removed = out_stats ? out_stats->removed : local.removed;
+  if (changed && removed > 0) prune_selection(app);
+  return changed;
+}
+
+static bool selection_touches_walls_or_doors(const EdApp &app) {
+  for (uint32_t uid : app.selection) {
+    for (const auto &w : app.proj.walls) {
+      if (w.uid == uid && w.floor == app.cur_floor) return true;
+    }
+    for (const auto &d : app.proj.doors) {
+      if (d.uid == uid && d.floor == app.cur_floor) return true;
+    }
+  }
+  return false;
+}
+
+static void collect_wall_door_uids(const EdProject &proj,
+                                   const std::vector<uint32_t> &uids,
+                                   int floor,
+                                   std::vector<uint32_t> &out) {
+  out.clear();
+  for (uint32_t uid : uids) {
+    bool found = false;
+    for (const auto &w : proj.walls) {
+      if (w.uid == uid && w.floor == floor) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      for (const auto &d : proj.doors) {
+        if (d.uid == uid && d.floor == floor) {
+          found = true;
+          break;
+        }
+      }
+    }
+    if (found && std::find(out.begin(), out.end(), uid) == out.end()) {
+      out.push_back(uid);
+    }
+  }
+}
+
 static bool translate_uid(EdProject &proj, uint32_t uid, float dx, float dy) {
   if (uid == ED_UID_PLAYER_START) {
     proj.player_start.x += dx;
@@ -1237,6 +1306,7 @@ static bool translate_uid(EdProject &proj, uint32_t uid, float dx, float dy) {
 
 static void duplicate_selected(EdApp &app) {
   if (app.selection.empty()) return;
+  bool touches_walls = selection_touches_walls_or_doors(app);
   app.proj.push_undo();
   std::vector<uint32_t> new_sel;
   uint32_t alloc = app.proj.next_uid;
@@ -1357,6 +1427,11 @@ static void duplicate_selected(EdApp &app) {
   }
   (void)alloc;
   app.selection.swap(new_sel);
+  if (app.auto_wall_rooms && touches_walls) {
+    std::vector<uint32_t> touched;
+    collect_wall_door_uids(app.proj, app.selection, app.cur_floor, touched);
+    sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1576,32 +1651,6 @@ static void apply_handle_drag(EdApp &app, const EdSnapshot &snap,
   }
 }
 
-static void finish_wall_polyline(EdApp &app) {
-  if (app.draft_pts.size() < 2) {
-    app.draft_pts.clear();
-    return;
-  }
-  app.proj.push_undo();
-  uint32_t last_uid = 0;
-  for (size_t i = 0; i + 1 < app.draft_pts.size(); i++) {
-    const Vec2 &a = app.draft_pts[i];
-    const Vec2 &b = app.draft_pts[i + 1];
-    if (std::fabs(a.x - b.x) < 0.01f && std::fabs(a.y - b.y) < 0.01f) continue;
-    EdWall w;
-    w.uid = app.proj.alloc_uid();
-    w.floor = app.cur_floor;
-    w.x0 = a.x; w.y0 = a.y; w.x1 = b.x; w.y1 = b.y;
-    w.cx = (a.x + b.x) * 0.5f;
-    w.cy = (a.y + b.y) * 0.5f;
-    w.kind = app.wall_kind == EWALL_ARC ? EWALL_SOLID : app.wall_kind;
-    w.cast_shadow = app.wall_cast_shadow;
-    app.proj.walls.push_back(w);
-    last_uid = w.uid;
-  }
-  app.draft_pts.clear();
-  if (last_uid) ed_ui_select_only(app, last_uid);
-}
-
 static void commit_room_poly(EdApp &app) {
   if (app.draft_pts.size() < 3) {
     app.draft_pts.clear();
@@ -1643,11 +1692,8 @@ static void commit_room_poly(EdApp &app) {
 }
 
 static void finish_wall_tool(EdApp &app) {
-  if (app.wall_kind == EWALL_ARC) {
-    app.draft_pts.clear();
-  } else {
-    finish_wall_polyline(app);
-  }
+  app.draft_pts.clear();
+  app.wall_chain_segments = 0;
 }
 
 static void handle_right_click_tool(EdApp &app) {
@@ -1658,11 +1704,7 @@ static void handle_right_click_tool(EdApp &app) {
     app.draft_closing_curve = false;
     app.draft_has_rect = false;
   } else if (app.tool == TOOL_WALL) {
-    if (app.wall_kind == EWALL_ARC) {
-      app.draft_pts.clear();
-    } else {
-      finish_wall_polyline(app);
-    }
+    finish_wall_tool(app);
   } else if (app.tool == TOOL_LINK) {
     app.link_drag_active = false;
     app.link_drag_from = 0;
@@ -1872,10 +1914,15 @@ static void process_hotkeys(EdApp &app) {
   if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
       ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
     if (!app.selection.empty()) {
+      bool touches_walls = selection_touches_walls_or_doors(app);
       app.proj.push_undo();
       for (uint32_t uid : app.selection) app.proj.delete_uid(uid);
       app.selection.clear();
       cancel_drafts(app);
+      if (app.auto_wall_rooms && touches_walls) {
+        std::vector<uint32_t> touched;
+        sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+      }
     }
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
@@ -2148,9 +2195,33 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
   if (!app.canvas_hovered) {
     if (left_released) {
       if (app.drag_mode == ED_DRAG_MOVE || app.drag_mode == ED_DRAG_HANDLE) {
+        bool moved = app.drag_moved;
+        bool pushed = app.drag_undo_pushed;
+        bool is_move = app.drag_mode == ED_DRAG_MOVE;
+        uint32_t handle_uid = app.drag_handle_uid;
+        bool wall_handle =
+            app.drag_mode == ED_DRAG_HANDLE &&
+            (app.drag_handle_kind == ED_HANDLE_WALL_P0 ||
+             app.drag_handle_kind == ED_HANDLE_WALL_P1 ||
+             app.drag_handle_kind == ED_HANDLE_WALL_CTRL);
+        bool touches =
+            is_move
+                ? selection_touches_walls_or_doors(app)
+                : wall_handle;
+        std::vector<uint32_t> touched;
+        if (is_move) {
+          collect_wall_door_uids(app.proj, app.selection, app.cur_floor,
+                                 touched);
+        } else if (wall_handle) {
+          touched.push_back(handle_uid);
+        }
+        if (!moved) app.proj.restore(app.drag_snapshot);
         app.drag_mode = ED_DRAG_NONE;
         app.drag_undo_pushed = false;
         app.drag_moved = false;
+        if (moved && pushed && touches && app.auto_wall_rooms) {
+          sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+        }
       } else if (app.drag_mode == ED_DRAG_CREATE_RECT ||
                  app.drag_mode == ED_DRAG_CREATE_STAIR) {
         app.draft_has_rect = false;
@@ -2194,10 +2265,20 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
       }
     }
     if (left_released) {
-      if (!app.drag_moved) app.proj.restore(app.drag_snapshot);
+      bool moved = app.drag_moved;
+      bool pushed = app.drag_undo_pushed;
+      int hkind = app.drag_handle_kind;
+      uint32_t huid = app.drag_handle_uid;
+      if (!moved) app.proj.restore(app.drag_snapshot);
       app.drag_mode = ED_DRAG_NONE;
       app.drag_undo_pushed = false;
       app.drag_moved = false;
+      if (moved && pushed && app.auto_wall_rooms &&
+          (hkind == ED_HANDLE_WALL_P0 || hkind == ED_HANDLE_WALL_P1 ||
+           hkind == ED_HANDLE_WALL_CTRL)) {
+        std::vector<uint32_t> touched{ huid };
+        sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+      }
     }
   } else if (app.drag_mode == ED_DRAG_MOVE) {
     if (left_down) {
@@ -2242,10 +2323,21 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
       }
     }
     if (left_released) {
-      if (!app.drag_moved) app.proj.restore(app.drag_snapshot);
+      bool moved = app.drag_moved;
+      bool pushed = app.drag_undo_pushed;
+      bool touches_walls = selection_touches_walls_or_doors(app);
+      std::vector<uint32_t> touched;
+      if (touches_walls) {
+        collect_wall_door_uids(app.proj, app.selection, app.cur_floor,
+                               touched);
+      }
+      if (!moved) app.proj.restore(app.drag_snapshot);
       app.drag_mode = ED_DRAG_NONE;
       app.drag_undo_pushed = false;
       app.drag_moved = false;
+      if (moved && pushed && touches_walls && app.auto_wall_rooms) {
+        sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+      }
     }
   } else if (app.drag_mode == ED_DRAG_CREATE_RECT ||
              app.drag_mode == ED_DRAG_CREATE_STAIR) {
@@ -2491,14 +2583,66 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
             uint32_t nu = w.uid;
             app.proj.walls.push_back(w);
             app.draft_pts.clear();
+            app.wall_chain_segments = 0;
             ed_ui_select_only(app, nu);
+            if (app.auto_wall_rooms) {
+              std::vector<uint32_t> touched{ nu };
+              sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+            }
           }
         }
       } else {
         if (dbl_click) {
-          finish_wall_polyline(app);
+          finish_wall_tool(app);
         } else if (left_clicked) {
-          app.draft_pts.push_back(app.snap_pos);
+          if (!have_anchor) {
+            app.draft_pts.clear();
+            app.draft_pts.push_back(app.snap_pos);
+            app.wall_chain_start = app.snap_pos;
+            app.wall_chain_segments = 0;
+          } else {
+            Vec2 from = app.draft_pts.back();
+            Vec2 to = app.snap_pos;
+            int next_segments = app.wall_chain_segments + 1;
+            float cdx = to.x - app.wall_chain_start.x;
+            float cdy = to.y - app.wall_chain_start.y;
+            bool closes =
+                next_segments >= 2 && cdx * cdx + cdy * cdy <= 4.0f;
+            if (closes) to = app.wall_chain_start;
+            float sdx = to.x - from.x;
+            float sdy = to.y - from.y;
+            if (sdx * sdx + sdy * sdy > 0.25f) {
+              app.proj.push_undo();
+              EdWall w;
+              w.uid = app.proj.alloc_uid();
+              w.floor = app.cur_floor;
+              w.x0 = from.x;
+              w.y0 = from.y;
+              w.x1 = to.x;
+              w.y1 = to.y;
+              w.cx = (from.x + to.x) * 0.5f;
+              w.cy = (from.y + to.y) * 0.5f;
+              w.kind = app.wall_kind == EWALL_ARC ? EWALL_SOLID
+                                                  : app.wall_kind;
+              w.cast_shadow = app.wall_cast_shadow;
+              uint32_t nu = w.uid;
+              app.proj.walls.push_back(w);
+              app.wall_chain_segments = next_segments;
+              ed_ui_select_only(app, nu);
+              if (app.auto_wall_rooms) {
+                std::vector<uint32_t> touched{ nu };
+                sync_wall_rooms_for_floor(app, app.cur_floor, nullptr,
+                                          &touched);
+              }
+              if (closes) {
+                app.draft_pts.clear();
+                app.wall_chain_segments = 0;
+              } else {
+                app.draft_pts.clear();
+                app.draft_pts.push_back(to);
+              }
+            }
+          }
         }
       }
     } else if (app.tool == TOOL_DOOR) {
@@ -2536,6 +2680,10 @@ static void update_canvas_and_input(EdApp &app, int fb_w, int fb_h,
         uint32_t nu = d.uid;
         app.proj.doors.push_back(std::move(d));
         ed_ui_select_only(app, nu);
+        if (app.auto_wall_rooms) {
+          std::vector<uint32_t> touched{ nu };
+          sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+        }
       }
     } else if (app.tool == TOOL_ITEM || app.tool == TOOL_CONTAINER ||
                app.tool == TOOL_PUZZLE || app.tool == TOOL_PORTAL ||
@@ -2828,6 +2976,11 @@ static void ui_tool_options(EdApp &app) {
       ImGui::SetNextItemWidth(-1.0f);
       ImGui::Combo("Kind", &app.wall_kind, kinds, 4);
       ImGui::Checkbox("Cast Shadow", &app.wall_cast_shadow);
+      ImGui::Checkbox("Auto-room closed walls", &app.auto_wall_rooms);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Closed wall shapes automatically become rooms.");
+      }
       ImGui::TextWrapped("%s", tool_hint(TOOL_WALL));
       break;
     }
@@ -3196,6 +3349,16 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     EdRoom *o = find_uid(app.proj.rooms, uid);
     if (!o) return;
     ImGui::SeparatorText("Room");
+    if (o->from_walls) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.82f, 0.95f, 1.0f));
+      ImGui::TextUnformatted("Auto-room from walls");
+      ImGui::PopStyleColor();
+      if (ImGui::Button("Detach from walls")) {
+        app.proj.push_undo();
+        o->from_walls = false;
+        ed_set_status(app, "Detached room from walls");
+      }
+    }
     if (input_string("Name", o->name)) app.editing_inspector = true;
     if (input_string("Label", o->label, true)) app.editing_inspector = true;
     if (floor_combo("Floor", &o->floor, app.proj)) app.editing_inspector = true;
@@ -3296,41 +3459,65 @@ static void ui_inspector_properties(EdApp &app, uint32_t uid) {
     EdWall *o = find_uid(app.proj.walls, uid);
     if (!o) return;
     ImGui::SeparatorText("Wall");
-    if (floor_combo("Floor", &o->floor, app.proj)) app.editing_inspector = true;
+    int old_floor = o->floor;
+    bool changed = false;
+    if (floor_combo("Floor", &o->floor, app.proj)) changed = true;
     static const char *wk[4] = { "Solid", "Decor", "Outline", "Curved Arc" };
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("Kind", &o->kind, wk, 4)) app.editing_inspector = true;
-    if (ImGui::DragFloat("X0", &o->x0, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("X1", &o->x1, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) app.editing_inspector = true;
+    if (ImGui::Combo("Kind", &o->kind, wk, 4)) changed = true;
+    if (ImGui::DragFloat("X0", &o->x0, 1.0f)) changed = true;
+    if (ImGui::DragFloat("Y0", &o->y0, 1.0f)) changed = true;
+    if (ImGui::DragFloat("X1", &o->x1, 1.0f)) changed = true;
+    if (ImGui::DragFloat("Y1", &o->y1, 1.0f)) changed = true;
     if (o->kind == EWALL_ARC) {
-      if (ImGui::DragFloat("Ctrl X", &o->cx, 1.0f)) app.editing_inspector = true;
-      if (ImGui::DragFloat("Ctrl Y", &o->cy, 1.0f)) app.editing_inspector = true;
+      if (ImGui::DragFloat("Ctrl X", &o->cx, 1.0f)) changed = true;
+      if (ImGui::DragFloat("Ctrl Y", &o->cy, 1.0f)) changed = true;
     }
-    if (ImGui::Checkbox("Cast shadow", &o->cast_shadow)) app.editing_inspector = true;
+    if (ImGui::Checkbox("Cast shadow", &o->cast_shadow)) changed = true;
+    if (changed) {
+      app.editing_inspector = true;
+      if (app.auto_wall_rooms) {
+        std::vector<uint32_t> touched{ o->uid };
+        sync_wall_rooms_for_floor(app, old_floor, nullptr, &touched);
+        if (o->floor != old_floor) {
+          sync_wall_rooms_for_floor(app, o->floor, nullptr, &touched);
+        }
+      }
+    }
   } else if (kind == OBJ_DOOR) {
     EdDoor *o = find_uid(app.proj.doors, uid);
     if (!o) return;
     ImGui::SeparatorText("Door");
-    if (input_string("Name", o->name)) app.editing_inspector = true;
-    if (floor_combo("Floor", &o->floor, app.proj)) app.editing_inspector = true;
-    if (ImGui::DragFloat("X", &o->x, 1.0f)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Y", &o->y, 1.0f)) app.editing_inspector = true;
-    if (ImGui::Checkbox("Horizontal", &o->horizontal)) app.editing_inspector = true;
-    if (door_width_ui("insp_door_width", &o->width)) app.editing_inspector = true;
+    int old_floor = o->floor;
+    bool changed = false;
+    if (input_string("Name", o->name)) changed = true;
+    if (floor_combo("Floor", &o->floor, app.proj)) changed = true;
+    if (ImGui::DragFloat("X", &o->x, 1.0f)) changed = true;
+    if (ImGui::DragFloat("Y", &o->y, 1.0f)) changed = true;
+    if (ImGui::Checkbox("Horizontal", &o->horizontal)) changed = true;
+    if (door_width_ui("insp_door_width", &o->width)) changed = true;
     if (door_thickness_ui("insp_door_thickness", &o->thickness)) {
-      app.editing_inspector = true;
+      changed = true;
     }
     static const char *states[3] = { "White Unknown", "Red Locked", "Blue Unlocked" };
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("Init state", &o->init_state, states, 3)) app.editing_inspector = true;
+    if (ImGui::Combo("Init state", &o->init_state, states, 3)) changed = true;
     static const char *marks[10] = { "None", "Spade", "Heart", "Club", "Diamond", "Vault", "Shutter", "Bar", "Hazard", "Elec" };
     ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::Combo("Mark", &o->mark, marks, 10)) app.editing_inspector = true;
-    if (ImGui::DragFloat("Reveal radius", &o->reveal_radius, 0.5f, 4.0f, 400.0f)) app.editing_inspector = true;
-    if (ImGui::Checkbox("Auto unlock", &o->auto_unlock)) app.editing_inspector = true;
-    if (item_combo("Required item", &o->required_item, true)) app.editing_inspector = true;
+    if (ImGui::Combo("Mark", &o->mark, marks, 10)) changed = true;
+    if (ImGui::DragFloat("Reveal radius", &o->reveal_radius, 0.5f, 4.0f, 400.0f)) changed = true;
+    if (ImGui::Checkbox("Auto unlock", &o->auto_unlock)) changed = true;
+    if (item_combo("Required item", &o->required_item, true)) changed = true;
+    if (changed) {
+      app.editing_inspector = true;
+      if (app.auto_wall_rooms) {
+        std::vector<uint32_t> touched{ o->uid };
+        sync_wall_rooms_for_floor(app, old_floor, nullptr, &touched);
+        if (o->floor != old_floor) {
+          sync_wall_rooms_for_floor(app, o->floor, nullptr, &touched);
+        }
+      }
+    }
   } else if (kind == OBJ_WINDOW) {
     EdWindow *o = find_uid(app.proj.windows, uid);
     if (!o) return;
@@ -4209,11 +4396,28 @@ static void ui_menu_bar(EdApp &app, float *out_height) {
                           union_uids.size() >= 2)) {
         do_union_rooms(app, union_uids);
       }
+      if (ImGui::MenuItem("Detect Rooms from Walls")) {
+        app.proj.push_undo();
+        EdWallRoomSyncStats stats;
+        EdWallRoomDefaults defs = wall_room_defaults(app);
+        ed_sync_wall_rooms(app.proj, app.cur_floor, defs, &stats, nullptr);
+        prune_selection(app);
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "Detect Rooms from Walls: %d created, %d updated, %d removed",
+                 stats.created, stats.updated, stats.removed);
+        ed_set_status(app, msg);
+      }
       if (ImGui::MenuItem("Delete Selected", "Del", false, !app.selection.empty())) {
+        bool touches_walls = selection_touches_walls_or_doors(app);
         app.proj.push_undo();
         for (uint32_t uid : app.selection) app.proj.delete_uid(uid);
         app.selection.clear();
         cancel_drafts(app);
+        if (app.auto_wall_rooms && touches_walls) {
+          std::vector<uint32_t> touched;
+          sync_wall_rooms_for_floor(app, app.cur_floor, nullptr, &touched);
+        }
       }
       if (ImGui::MenuItem("Select All", "Ctrl+A")) {
         app.selection.clear();

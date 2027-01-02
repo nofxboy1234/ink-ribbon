@@ -76,6 +76,7 @@ struct EdApp {
   /* Contextual tool options */
   int wall_kind = EWALL_SOLID;
   bool wall_cast_shadow = true;
+  bool auto_wall_rooms = true;
 
   int door_init_state = 0;
   int door_mark = 0;
@@ -176,6 +177,8 @@ struct EdApp {
   bool draft_awaiting_ctrl = false;
   bool draft_closing_curve = false;
   Vec2 draft_curve_end;
+  Vec2 wall_chain_start;
+  int wall_chain_segments = 0;
   bool draft_has_rect = false;
   Vec2 draft_rect_a;
   Vec2 draft_rect_b;
